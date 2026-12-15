@@ -24,13 +24,13 @@ Open it with `/agents-hub`.
 Install it at the **user scope** so it loads in every session: terminal sessions and the Claude desktop app's
 Code tab alike. From a shell:
 
-```
+```bash
 claude plugin install agents-hub --marketplace johannstark/claude-agents-hub --scope user
 ```
 
 Or at the prompt of a terminal Claude Code session:
 
-```
+```bash
 /plugin install agents-hub --marketplace johannstark/claude-agents-hub
 ```
 
@@ -41,7 +41,7 @@ New sessions load it; open the sidebar with `/agents-hub`.
 
 From a local clone instead of GitHub:
 
-```
+```bash
 claude plugin marketplace add /path/to/claude-agents-hub
 claude plugin install agents-hub@claude-agents-hub --scope user
 ```
