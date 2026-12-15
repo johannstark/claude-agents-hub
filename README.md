@@ -51,6 +51,6 @@ claude plugin install agents-hub@claude-agents-hub --scope user
 agents-hub reads only local state: Herdr's event stream, the session's own rate-limit figures and
 `agy usage --json`. It sends nothing anywhere, and never reads or stores credentials.
 
-## License
+***
 
-MIT
+Made in Colombia 🇨🇴 with Love ❤️ - MIT License
