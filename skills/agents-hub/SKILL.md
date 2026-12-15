@@ -1,0 +1,68 @@
+---
+name: agents-hub
+description: >-
+  Orchestrate multiple coding agents alongside the Agents Hub sidebar and Herdr.
+  Use when orchestrating several agents, spawning Herdr agents (`hc run`),
+  delegating tasks to Claude or Gemini/Antigravity agents, or when the user
+  mentions the Agents Hub sidebar or `/agents-hub`.
+---
+
+# Agents Hub Orchestration
+
+Coordinate Herdr agents (`hc`) and Claude subagents (`Agent` tool) with the Agents Hub sidebar.
+
+- Use the `herdr` skill for full `hc` and `herdr-app` commands; if that skill is missing, run `hc --skill` to read it.
+- Works with or without the Agents Hub mod loaded: when loaded, the mod adopts `hc run` agents from your Bash calls, appends `[agents-hub]` notes on state changes, auto-wakes you while idle, and tracks Claude subagents automatically.
+
+## 1. Check Quota & Choose Models
+
+- Check the **QUOTA** viewer at the bottom of the Agents Hub sidebar (Claude 5-hour/weekly limits and optional Antigravity quota, or `agy usage --json`) before launching many agents.
+- Prefer cheaper or faster models (e.g., `claude --model haiku` or `sonnet`, or Gemini via `agy` when Claude quota is tight) for read-only exploration, reviews, and small tasks.
+- Use Claude's `Agent` tool for quick in-session subagents; use Herdr (`hc run`) for persistent interactive Claude/Gemini sessions, cross-model delegation, or parallel workers.
+
+## 2. Spawn & Brief Herdr Agents
+
+Spawn Herdr agents with `hc run --bg --name <short-name> ...` **directly from a Bash call in this session** so the sidebar adopts them:
+
+```bash
+# Write the brief to a file first, then spawn interactively with --bg
+hc run --bg --name auth-fix --cwd /path/to/repo claude \
+  "Read /tmp/brief-auth-fix.md and follow it. Write full findings to /tmp/report-auth-fix.md."
+```
+
+- **Short, distinct `--name`**: card titles come from `--name` (e.g., `auth-fix`, `api-review`).
+- **One agent per independent piece of work**: assign clear, non-overlapping scope.
+- **Brief via file, report via file**: keep the launch prompt short and have the agent write detailed results to a report file.
+- **Always run interactively with `--bg`**: never use one-shot print flags (`claude -p`, `pi -p`). For Codex, pass `codex --no-daemon`.
+- If startup looks stuck, check `hc get <name> --json` (`first_message.sent`) and `hc read <name>` before re-sending.
+
+## 3. Wait Without Polling
+
+- **Don't poll** (`sleep`, repeated `hc read`, or `hc ls` loops). End your turn while waiting for agents.
+- Rely on the mod's `[agents-hub]` notes and **auto-wake** (on by default), which wakes you when an agent finishes its turn or hits an error while you are idle.
+- If the mod's hooks aren't active, wait with `hc wait <name>` (or `hc wait --children any` inside Herdr).
+- Read results once notified:
+  ```bash
+  hc read <address-or-name> --lines 50
+  ```
+- Read the agent's report file and verify edited files or test results yourself before telling the user something is done.
+
+## 4. Never Bypass Blocked Agents
+
+- **Never** answer a blocked agent's permission, trust, or auth prompt for the user.
+- **Never** pass `--force` to `hc send` or send `hc keys` to clear a prompt.
+- Tell the user the agent needs them and point them to its card in Agents Hub (they can answer numbered choices or reply in **Live**, or open the terminal).
+
+## 5. Clean Up Accepted Agents
+
+Finish agents once you have verified and accepted their work:
+
+- **Preferred**: call `end_agent` (`mcp__agents-hub__end_agent`) with `name` set to the agent's name or address. It ends idle, done, or exited agents belonging to this session and refuses working, blocked, or foreign agents.
+- **Manual fallback**: `hc kill <name> && hc rm <name>` (only after confirming the agent is idle/done/exited).
+- **Never** end, kill, or remove another session's agents or the user's own terminals.
+
+## 6. Show Agents to the User
+
+When the user asks to see, watch, or interact with an agent:
+- Point them to its card in the **Agents Hub** sidebar: **Live** (or **Answer** when blocked) to watch output and reply, or **Open in Herdr ↗** to focus its terminal.
+- If the sidebar isn't open, tell them to run `/agents-hub` or click **Open Agents Hub** above the prompt.

@@ -1,0 +1,13 @@
+{
+  "name": "claude-agents-hub",
+  "description": "agents-hub: a Claude Code sidebar for orchestrating Herdr agents and Claude subagents, with live views and plan quota.",
+  "owner": {
+    "name": "johannstark"
+  },
+  "plugins": [
+    {
+      "name": "agents-hub",
+      "source": "./"
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+# agents-hub
+
+A Claude Code sidebar, **Agents Hub**, to keep track of the agents your session starts without leaving the chat.
+
+![The Agents Hub sidebar: agents that need you, working agents and the quota viewer](docs/screenshot.png)
+
+- **Subagent management with [Herdr](https://herdr.dev) or Claude Desktop**: track Herdr's Claude Code and Gemini agents alongside Claude's own subagents in Claude Code and the desktop app's Code tab.
+- **Live view of spawned agents**: watch live output, tool calls, and Herdr terminals right in the sidebar.
+- **Quota viewer for Claude and Antigravity**: view your Claude limits and optional Antigravity quota pinned at the bottom.
+- **Built-in `agents-hub` skill**: installed with the plugin to guide Claude on spawning named Herdr agents, relying on sidebar notes and auto-wake instead of polling, and cleaning up finished agents.
+
+Open it with `/agents-hub`.
+
+![A Herdr agent's Live view, with the band above the prompt](docs/screenshot-live.png)
+
+## Requirements
+
+- **Required**: Claude Code with mod support.
+- **Optional**: Herdr (`hc`/`herdr-app`), for Herdr agents.
+- **Optional**: Antigravity (`agy` 1.5.22+), for the Antigravity quota.
+
+## Install
+
+Install it at the **user scope** so it loads in every session: terminal sessions and the Claude desktop app's
+Code tab alike. From a shell:
+
+```
+claude plugin install agents-hub --marketplace johannstark/claude-agents-hub --scope user
+```
+
+Or at the prompt of a terminal Claude Code session:
+
+```
+/plugin install agents-hub --marketplace johannstark/claude-agents-hub
+```
+
+and pick the **user** scope when asked. In the Claude desktop app: click **+** next to the prompt box, then
+**Plugins**, **Add marketplace** with `johannstark/claude-agents-hub`, then **Add plugin**.
+
+New sessions load it; open the sidebar with `/agents-hub`.
+
+From a local clone instead of GitHub:
+
+```
+claude plugin marketplace add /path/to/claude-agents-hub
+claude plugin install agents-hub@claude-agents-hub --scope user
+```
+
+## Privacy
+
+agents-hub reads only local state: Herdr's event stream, the session's own rate-limit figures and
+`agy usage --json`. It sends nothing anywhere, and never reads or stores credentials.
+
+## License
+
+MIT
