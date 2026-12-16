@@ -355,7 +355,7 @@ test('3a. two different agents finish in a row with no user message between -> e
   expect(host.wakes.length).toBe(1)
   expect(host.wakes[0]).toContain('worker-a')
 
-  // Second agent finishes 10s later, no user message between -> queued until WAKE_GAP_MS (60s) -> wake #2
+  // Second agent finishes 10s later, no user message between -> queued until WAKE_GAP_MS (20s after wake #1) -> wake #2
   await clock.advance(10_000)
   stream.push(
     eventLine(5, 't41', 'status', {
@@ -368,7 +368,11 @@ test('3a. two different agents finish in a row with no user message between -> e
   expect(host.notes.length).toBe(2)
   expect(host.wakes.length).toBe(1)
 
-  await clock.advance(50_000)
+  await clock.advance(9_000)
+  await clock.settle()
+  expect(host.wakes.length).toBe(1) // 19s since wake #1: still inside the gap
+
+  await clock.advance(1_000)
   await clock.settle()
   expect(host.wakes.length).toBe(2)
   expect(host.wakes[1]).toContain('worker-b')
