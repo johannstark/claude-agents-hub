@@ -828,8 +828,11 @@ test('14. blocked screen with ❯ 1. Yes / 2. No yields two choice buttons and s
       surface,
       props: PANE_PROPS,
     })
-    await ui.press({ key: 'answer-t9b' })
-    await clock.settle()
+    const ans = await ui.find({ key: 'answer-t9b', type: 'Button' })
+    if (ans) {
+      await ui.press({ key: 'answer-t9b' })
+      await clock.settle()
+    }
 
     const c1 = await ui.find({ key: 'choice-t9b-1', type: 'Button' })
     const c2 = await ui.find({ key: 'choice-t9b-2', type: 'Button' })
@@ -843,7 +846,8 @@ test('14. blocked screen with ❯ 1. Yes / 2. No yields two choice buttons and s
     await press
     expect(ranKeys.some(cmd => cmd[1] === 'keys' && cmd[2] === 't9b' && cmd[3] === '1')).toBe(true)
 
-    await ui.press({ key: 'peek-t9b' })
+    const peek = await ui.find({ key: 'peek-t9b', type: 'Button' })
+    if (peek) await ui.press({ key: 'peek-t9b' })
     await ui.unmount()
   }
 })

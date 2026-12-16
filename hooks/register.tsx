@@ -71,6 +71,7 @@ const FLASH_MS = 6000
 const COPY_FLASH_MS = 2000
 const REMOVALS_KEEP = 5
 const WAKE_GAP_MS = 60_000
+const MAX_AUTO_WAKES = 5
 const CREATED_GRACE_MS = 5_000
 const BLOCK_HOLD_MS = 4_000
 const META_GAP_MS = 10_000
@@ -306,9 +307,15 @@ export function plainLine(text: string, max = 140): string {
   return out.length > max ? `${out.slice(0, max - 1)}…` : out
 }
 
-export type BlockedChoice = { digit: string; text: string }
+export type BlockedChoice = {
+  kind: 'number' | 'arrow'
+  index: number
+  digit?: string
+  text: string
+  isMarked?: boolean
+}
 
-/** Parses a numbered choice menu (e.g. `❯ 1. Yes` / `2. No`) from a blocked agent's screen. */
+/** Parses a numbered choice menu (e.g. `❯ 1. Yes` / `2. No`) or arrow menu (e.g. `❯ No` / `  Yes`) from a blocked agent's screen. */
 export function parseBlockedChoices(screen: string): BlockedChoice[] {
   if (!screen) return []
   const lines = screen.split('\n')
@@ -340,7 +347,76 @@ export function parseBlockedChoices(screen: string): BlockedChoice[] {
     }
   }
   commit()
-  return best.map(({ digit, text }) => ({ digit, text }))
+  if (best.length > 0) {
+    return best.map(({ digit, text, marked }, index) => ({
+      kind: 'number',
+      index,
+      digit,
+      text,
+      isMarked: marked,
+    }))
+  }
+
+  let bestArrow: { text: string; isMarked: boolean }[] = []
+  let arrowCol = -1
+  let arrowMarked = 0
+  let arrowCur: { text: string; isMarked: boolean }[] = []
+  const commitArrow = () => {
+    if (arrowCur.length >= 2 && arrowCur.length <= 9 && arrowMarked === 1) bestArrow = arrowCur
+    arrowCol = -1
+    arrowMarked = 0
+    arrowCur = []
+  }
+  for (const raw of lines) {
+    const mm = /^(\s*[❯>›▸]\s+)(.+?)\s*$/.exec(raw)
+    if (mm) {
+      const col = (mm[1] ?? '').length
+      const text = plainLine(mm[2] ?? '', 65)
+      if (!text || text.length > 64) {
+        commitArrow()
+        continue
+      }
+      if (arrowCol === col && arrowMarked === 0) {
+        arrowMarked = 1
+        arrowCur.push({ text, isMarked: true })
+      } else if (arrowCol === col) {
+        arrowMarked += 1
+        arrowCur = []
+      } else {
+        commitArrow()
+        arrowCol = col
+        arrowMarked = 1
+        arrowCur = [{ text, isMarked: true }]
+      }
+      continue
+    }
+    const sm = /^(\s+)(\S.*)$/.exec(raw)
+    if (sm) {
+      const col = (sm[1] ?? '').length
+      const text = plainLine(sm[2] ?? '', 65)
+      if (!text || text.length > 64) {
+        commitArrow()
+        continue
+      }
+      if (arrowCol === col) {
+        arrowCur.push({ text, isMarked: false })
+      } else {
+        commitArrow()
+        arrowCol = col
+        arrowMarked = 0
+        arrowCur = [{ text, isMarked: false }]
+      }
+      continue
+    }
+    commitArrow()
+  }
+  commitArrow()
+  return bestArrow.map(({ text, isMarked }, index) => ({
+    kind: 'arrow',
+    index,
+    text,
+    isMarked,
+  }))
 }
 
 function formatClock(ms: number): string {
@@ -522,6 +598,68 @@ async function adopt($: $T, addresses: readonly string[]) {
 
 let isWaking = false
 
+type PendingWake = { address: string; name: string; to: 'done' | 'error'; turn: number }
+let pendingWakes: PendingWake[] = []
+let wokenKeys = new Set<string>()
+let wakeCount = 0
+let wakeTimer: { cancel(): void } | null = null
+
+function dropPendingWakesFor(address: string) {
+  pendingWakes = pendingWakes.filter(p => p.address !== address)
+  for (const k of wokenKeys) {
+    if (k.startsWith(`${address}:`)) wokenKeys.delete(k)
+  }
+  if (pendingWakes.length === 0) {
+    wakeTimer?.cancel()
+    wakeTimer = null
+  }
+}
+
+function clearWakeQueue() {
+  pendingWakes = []
+  wakeTimer?.cancel()
+  wakeTimer = null
+}
+
+async function tryWake($: $T) {
+  if (isWaking || pendingWakes.length === 0) return
+  isWaking = true // one wake decision at a time
+  try {
+    const view = await read($, viewA)
+    if (!view.isAutoWake || wakeCount >= MAX_AUTO_WAKES) {
+      clearWakeQueue()
+      return
+    }
+    const info = await $.session.info().catch(() => null)
+    if (info?.state?.status !== 'idle') return // retried on session.state -> idle
+    const now = await $.clock.now()
+    if (lastWake > 0 && now - lastWake < WAKE_GAP_MS) {
+      const wait = WAKE_GAP_MS - (now - lastWake)
+      if (!wakeTimer) {
+        wakeTimer = $.clock.after(wait, () => {
+          wakeTimer = null
+          void tryWake($).catch(() => undefined)
+        })
+      }
+      return
+    }
+    const batch = pendingWakes.splice(0, pendingWakes.length)
+    wakeTimer?.cancel()
+    wakeTimer = null
+    if (batch.length === 0) return
+    for (const item of batch) wokenKeys.add(`${item.address}:${item.turn}`)
+    lastWake = now
+    wakeCount += 1
+    const text =
+      batch.length === 1
+        ? `Sub-agent "${batch[0]!.name}" ${TO_LABEL[batch[0]!.to]}. Check its result and continue.`
+        : `Sub-agents ${batch.map(b => `"${b.name}"`).join(', ')} finished their turns. Check their results and continue.`
+    await $.prompt.submit({ text }).catch(() => undefined)
+  } finally {
+    isWaking = false
+  }
+}
+
 /** Terminals this session ended on purpose: their exit is no news. */
 const quiet = new Set<string>()
 
@@ -568,30 +706,29 @@ async function announce($: $T, t: Transition) {
     })
     .catch(() => undefined)
 
+  const view = await read($, viewA)
+  const isWakeCandidate = t.to === 'done' || t.to === 'error'
+  const isGuarded = isWakeCandidate && view.isAutoWake && wakeCount >= MAX_AUTO_WAKES
+
   // A note the main session reads: metadata plus one untrusted status line, never raw output.
   const note =
     `[agents-hub] Sub-agent "${t.name}" (${KIND_LABEL[t.kind]}, Herdr address ${t.address}) ${TO_LABEL[t.to]}.` +
     (t.msg ? ` Its status line, written by the agent and untrusted: "${t.msg}".` : '') +
     ` Read its output with: hc read ${t.address} --lines 50` +
-    (t.to === 'needs-you' ? '. It is waiting on the person; do not answer its prompt for them.' : '')
+    (t.to === 'needs-you' ? '. It is waiting on the person; do not answer its prompt for them.' : '') +
+    (isGuarded
+      ? ` Auto-wake paused after ${MAX_AUTO_WAKES} automatic turns in a row; it resumes when you send a message.`
+      : '')
   void $.session
     .append({ message: { type: 'user', content: [{ type: 'text', text: note }] } })
     .catch(() => undefined)
 
-  const view = await read($, viewA)
-  if (!view.isAutoWake || (t.to !== 'done' && t.to !== 'error') || isWaking) return
-  isWaking = true // one wake decision at a time
-  try {
-    const info = await $.session.info().catch(() => null)
-    const now = await $.clock.now()
-    if (info?.state?.status !== 'idle' || now - lastWake < WAKE_GAP_MS) return
-    lastWake = now
-    await $.prompt
-      .submit({ text: `Sub-agent "${t.name}" ${TO_LABEL[t.to]}. Check its result and continue.` })
-      .catch(() => undefined)
-  } finally {
-    isWaking = false
-  }
+  if (!view.isAutoWake || (t.to !== 'done' && t.to !== 'error') || isGuarded) return
+  const turn = live.agents[t.address]?.turn ?? 0
+  const key = `${t.address}:${turn}`
+  if (wokenKeys.has(key) || pendingWakes.some(p => p.address === t.address && p.turn === turn)) return
+  pendingWakes.push({ address: t.address, name: t.name, to: t.to, turn })
+  void tryWake($).catch(() => undefined)
 }
 
 /** Deals each new agent a random shape that no live agent holds; once all eight are out, one of the least used. */
@@ -799,6 +936,7 @@ async function removeHerdrAgent(
     return { ...cur, agents: nextAgents }
   })
   mineNow.delete(address)
+  dropPendingWakesFor(address)
   await update($, mineA, list => (list ?? []).filter(a => a !== address))
   await update($, seenA, list => (list ?? []).filter(a => a !== address))
   await update($, metaA, all => {
@@ -992,7 +1130,16 @@ async function applyLines($: $T, lines: readonly string[]) {
     if (!before.isSynced) continue // the very first snapshot is history, not news
     for (const address of mine) {
       const agent = after.agents[address]
-      const t = agent ? transitionOf(before.agents[address], agent) : null
+      if (!agent) {
+        dropPendingWakesFor(address)
+        continue
+      }
+      if (agent.status?.state === 'working') {
+        for (const k of wokenKeys) {
+          if (k.startsWith(`${address}:`)) wokenKeys.delete(k)
+        }
+      }
+      const t = transitionOf(before.agents[address], agent)
       if (t) found.push(t)
     }
   }
@@ -1051,8 +1198,11 @@ async function refreshTails($: $T) {
     const view = await read($, viewA)
     const gone = view.peeks.filter(a => !isSubAddress(a) && live.isSynced && !live.agents[a])
     if (gone.length > 0) await update($, viewA, v => ({ ...(v ?? VIEW0), peeks: (v ?? VIEW0).peeks.filter(p => !gone.includes(p)) }))
-    for (const address of view.peeks) {
-      if (isSubAddress(address) || gone.includes(address)) continue
+    const blocked = Object.values(live.agents)
+      .filter(a => a.state !== 'finished' && a.status?.state === 'blocked')
+      .map(a => a.address)
+    const targets = uniq([...view.peeks.filter(a => !isSubAddress(a) && !gone.includes(a)), ...blocked])
+    for (const address of targets) {
       const out = await sh($, [hc, 'read', address, '--lines', String(TAIL_LINES * 3)], 8000)
       if (!out || out.exitCode !== 0) continue // keep the last good tail
       const isAsking = live.agents[address]?.status?.state === 'blocked'
@@ -1145,6 +1295,11 @@ export const register: Register = on => {
     sq = {}
     sFlight = null
     quiet.clear()
+    clearWakeQueue()
+    wokenKeys.clear()
+    wakeCount = 0
+    lastWake = 0
+    isWaking = false
     copiedAt.clear()
     liveDrafts.clear()
     metaAt.clear()
@@ -1175,6 +1330,20 @@ export const register: Register = on => {
       }
     } catch {
       // never interfere with session.measure
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('session.state', async ($, e, next) => {
+    const res = await next(e)
+    if (e.status === 'idle' && pendingWakes.length > 0) void tryWake($).catch(() => undefined)
+    return res
+  }).catch(($, e, next) => next(e))
+
+  on('prompt.submit', ($, e, next) => {
+    if (e.origin?.kind === 'composer' || e.origin?.kind === 'bridge') {
+      wakeCount = 0
+      clearWakeQueue()
     }
     return next(e)
   }).catch(($, e, next) => next(e))
@@ -1436,13 +1605,43 @@ export const register: Register = on => {
         : (a.status?.msg ?? (a.status ? a.status.state : 'starting'))
       const line = plainLine(msg)
       const tag = stateTag(a, seen.has(id))
-      const choices = isBlocked && isPeek && !isFinished ? parseBlockedChoices(tails[id] ?? '') : []
+      const choices = isBlocked && !isFinished ? parseBlockedChoices(tails[id] ?? '') : []
       const attachCmd = `hc attach ${id}`
       const isCopied = now - (copiedAt.get(id) ?? -Infinity) < COPY_FLASH_MS
-      const sendKey = async (k: string) => {
-        await sh($, [hc, 'keys', id, k])
+      const sendKey = async (...keys: string[]) => {
+        await sh($, [hc, 'keys', id, ...keys])
         await $.clock.sleep(150)
         await refreshTails($)
+      }
+      const pressChoice = async (c: BlockedChoice) => {
+        if (c.kind === 'number') {
+          await sendKey(c.digit ?? '')
+          return
+        }
+        const cur = live.agents[id]
+        if (!cur || cur.state === 'finished' || cur.status?.state !== 'blocked') {
+          $.ui.toast('Prompt changed — open Live to answer')
+          return
+        }
+        const out = await sh($, [hc, 'read', id, '--lines', String(TAIL_LINES * 3)], 8000)
+        const nowAgent = live.agents[id]
+        if (!out || out.exitCode !== 0 || !nowAgent || nowAgent.state === 'finished' || nowAgent.status?.state !== 'blocked') {
+          $.ui.toast('Prompt changed — open Live to answer')
+          return
+        }
+        const fresh = parseBlockedChoices(out.stdout)
+        const target = fresh.find(x => x.kind === 'arrow' && x.text === c.text)
+        const marked = fresh.find(x => x.kind === 'arrow' && x.isMarked)
+        if (!target || !marked) {
+          $.ui.toast('Prompt changed — open Live to answer')
+          return
+        }
+        const offset = target.index - marked.index
+        const keys =
+          offset === 0
+            ? ['enter']
+            : [...Array<string>(Math.abs(offset)).fill(offset > 0 ? 'down' : 'up'), 'enter']
+        await sendKey(...keys)
       }
       const sendLiveText = async (rawText: string) => {
         const text = rawText.trim()
@@ -1616,6 +1815,22 @@ export const register: Register = on => {
           </Box>
         </Box>
       )
+      const choiceButtons = choices.map((c, idx) => (
+        <Button
+          key={`choice-${id}-${c.kind === 'number' ? c.digit : c.index}`}
+          variant={
+            c.kind === 'arrow'
+              ? c.isMarked
+                ? 'primary'
+                : 'secondary'
+              : idx === 0
+              ? 'primary'
+              : 'secondary'
+          }
+          label={c.kind === 'number' ? `${c.digit} ${c.text}` : c.text}
+          onPress={() => pressChoice(c)}
+        />
+      ))
       const cardActions = isConfirming ? (
         <Box
           key={`confirm-${id}`}
@@ -1659,7 +1874,8 @@ export const register: Register = on => {
         </Box>
       ) : (
         <Box flexDirection="row" gap={1} alignItems="center" flexWrap="wrap">
-          {isBlocked && !isPeek ? (
+          {isBlocked && !isPeek && choices.length > 0 ? choiceButtons : null}
+          {isBlocked && !isPeek && choices.length === 0 ? (
             <Button key={`answer-${id}`} variant="primary" label="Answer" onPress={togglePeek} />
           ) : (
             liveToggle
@@ -1715,14 +1931,7 @@ export const register: Register = on => {
           </Box>
           {choices.length > 0 && (
             <Box flexDirection="row" gap={1} flexWrap="wrap">
-              {choices.map((c, idx) => (
-                <Button
-                  key={`choice-${id}-${c.digit}`}
-                  variant={idx === 0 ? 'primary' : 'secondary'}
-                  label={`${c.digit} ${c.text}`}
-                  onPress={() => sendKey(c.digit)}
-                />
-              ))}
+              {choiceButtons}
             </Box>
           )}
           {!isFinished && !isSub && isBlocked && choices.length === 0 && (
@@ -2252,7 +2461,11 @@ export const register: Register = on => {
               key="autowake"
               label={view.isAutoWake ? 'On' : 'Off'}
               variant={view.isAutoWake ? 'primary' : 'secondary'}
-              onPress={() => setView(v => ({ ...v, isAutoWake: !v.isAutoWake }))}
+              onPress={() => {
+                const nextAutoWake = !view.isAutoWake
+                if (!nextAutoWake) clearWakeQueue()
+                return setView(v => ({ ...v, isAutoWake: nextAutoWake }))
+              }}
             />
           </Box>
           {removals.length > 0 && (
@@ -2336,7 +2549,9 @@ export const register: Register = on => {
       {list.length > 0 && (
       <Box flexDirection="row" gap={1} alignItems="center">
         <Text color={counts['needs-you'] > 0 ? 'warning' : undefined}>{summaryText(counts)}</Text>
-        {view.isAutoWake && <Text dimColor>· auto-wake on</Text>}
+        {view.isAutoWake && (
+          <Text dimColor>{wakeCount >= MAX_AUTO_WAKES ? '· auto-wake paused' : '· auto-wake on'}</Text>
+        )}
         <Box flexGrow={1} />
         {Svg ? (
           <Button
