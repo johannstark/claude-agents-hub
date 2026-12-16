@@ -13,6 +13,11 @@ Open it with `/agents-hub`.
 
 ![A Herdr agent's Live view, with the band above the prompt](docs/screenshot-live.png)
 
+## When it fits
+
+- **Good fit**: independent parallel workers, cross-provider or quota arbitrage (Claude plus Gemini/Antigravity), and seeing all your agents in one place across Claude Code CLI and Desktop.
+- **Not the best fit**: multi-round agent-to-agent collaboration (coder → reviewer → tester loops). `hc run` routes every handoff through the lead session, so native Claude subagents (the `Agent` tool) suit those better; the hub tracks them too.
+
 ## Requirements
 
 - **Required**: Claude Code with mod support.

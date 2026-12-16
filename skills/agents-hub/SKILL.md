@@ -18,7 +18,11 @@ Coordinate Herdr agents (`hc`) and Claude subagents (`Agent` tool) with the Agen
 
 - Check the **QUOTA** viewer at the bottom of the Agents Hub sidebar (Claude 5-hour/weekly limits and optional Antigravity quota, or `agy usage --json`) before launching many agents.
 - Prefer cheaper or faster models (e.g., `claude --model haiku` or `sonnet`, or Gemini via `agy` when Claude quota is tight) for read-only exploration, reviews, and small tasks.
-- Use Claude's `Agent` tool for quick in-session subagents; use Herdr (`hc run`) for persistent interactive Claude/Gemini sessions, cross-model delegation, or parallel workers.
+### When to use which
+
+- **`hc run`**: independent pieces of work with little or no back-and-forth: one-round fan-out, cross-provider delegation (Gemini/Antigravity, other models), spreading load across quotas, or persistent interactive sessions the user may want to open.
+- **Claude's `Agent` tool**: multi-round collaborative workflows where agents hand work back and forth (e.g. coder → reviewer → tester loops), or work that benefits from your conversation context. Every `hc` handoff routes through you (brief file → wake → read report) and each worker cold-starts and re-explores the repo, so the cost compounds with every round.
+- **Shared repo**: when several `hc` agents may edit the same repo, give each its own git worktree (`git worktree add ../<repo>-<name> -b <branch>`) and pass it with `--cwd`.
 
 ## 2. Spawn & Brief Herdr Agents
 
@@ -31,7 +35,7 @@ hc run --bg --name auth-fix --cwd /path/to/repo claude \
 ```
 
 - **Short, distinct `--name`**: card titles come from `--name` (e.g., `auth-fix`, `api-review`).
-- **One agent per independent piece of work**: assign clear, non-overlapping scope.
+- **One agent per independent piece of work**: assign clear, non-overlapping scope. If they edit the same repo, use one worktree each (see section 1).
 - **Brief via file, report via file**: keep the launch prompt short and have the agent write detailed results to a report file.
 - **Always run interactively with `--bg`**: never use one-shot print flags (`claude -p`, `pi -p`). For Codex, pass `codex --no-daemon`.
 - If startup looks stuck, check `hc get <name> --json` (`first_message.sent`) and `hc read <name>` before re-sending.
@@ -57,7 +61,8 @@ hc run --bg --name auth-fix --cwd /path/to/repo claude \
 
 Finish agents once you have verified and accepted their work:
 
-- **Preferred**: call `end_agent` (`mcp__agents-hub__end_agent`) with `name` set to the agent's name or address. It ends idle, done, or exited agents belonging to this session and refuses working, blocked, or foreign agents.
+- **Preferred**: call `end_agent` (`mcp__agents-hub__end_agent`) with `name` (one agent) or `names` (several, in one call) set to agent names or addresses. Each is judged independently and the result lists what was ended and what was refused. It ends idle, done, or exited agents belonging to this session and refuses working, blocked, or foreign agents.
+- If an agent used its own worktree, remove it after accepting the work: `git worktree remove ../<repo>-<name>` (and delete the branch if merged).
 - **Manual fallback**: `hc kill <name> && hc rm <name>` (only after confirming the agent is idle/done/exited).
 - **Never** end, kill, or remove another session's agents or the user's own terminals.
 

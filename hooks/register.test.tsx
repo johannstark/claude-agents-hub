@@ -1620,6 +1620,53 @@ test('25. end_agent tool ends idle own agent (flashing + logging) and refuses wo
   await pane.unmount()
 })
 
+test('25b. end_agent accepts several names: ends each independently, reports refusals, and still takes a single name', async ($, on) => {
+  const clock = mock.clock(on, { now: 1797346000000 })
+  const ran: string[][] = []
+  const mk = (address: string, name: string, state: 'working' | 'idle') =>
+    makeTerminal({ address, name, app: 'claude', state, msg: state, createdMs: 1797345999000 })
+  stubHost(on, clock, {
+    lines: [snapLine(1, [mk('t25a', 'alpha', 'idle'), mk('t25b', 'beta', 'idle'), mk('t25c', 'busy', 'working'), mk('t25d', 'gamma', 'idle')])],
+    toolResultStdout: JSON.stringify([
+      { address: 't25a', name: 'alpha' },
+      { address: 't25b', name: 'beta' },
+      { address: 't25c', name: 'busy' },
+      { address: 't25d', name: 'gamma' },
+    ]),
+    onRun: argv => {
+      if (argv[1] === 'kill' || argv[1] === 'rm') ran.push([...argv])
+    },
+  })
+  await $.session.start({ cwd: '/tmp/work', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  await $.tool.call({ tool: 'Bash', command: 'hc run --bg claude' })
+  await clock.settle()
+  const run = (input: Record<string, unknown>) =>
+    $.tool.run({ tool: 'mcp__agents-hub__end_agent', tool_use_id: 'tu-m', ...input } as never)
+
+  // Several names, all ended
+  const all = await run({ names: ['alpha', 't25b'] })
+  expect(all.deny).toBeUndefined()
+  expect(String(all.result)).toContain('alpha')
+  expect(String(all.result)).toContain('beta')
+  expect(ran.map(c => `${c[1]} ${c[2]}`)).toEqual(['kill t25a', 'rm t25a', 'kill t25b', 'rm t25b'])
+
+  // Mix: working one refused, unknown refused, the idle one still ended
+  ran.length = 0
+  const mix = await run({ names: ['busy', 'nope', 'gamma'] })
+  expect(mix.deny).toBeUndefined()
+  expect(String(mix.result)).toMatch(/Ended: gamma/)
+  expect(String(mix.result)).toMatch(/Refused: busy is still working/)
+  expect(String(mix.result)).toMatch(/Refused: No agent "nope"/)
+  expect(ran.map(c => `${c[1]} ${c[2]}`)).toEqual(['kill t25d', 'rm t25d'])
+
+  // Everything refused denies; nothing given denies; legacy single name still ends
+  ran.length = 0
+  expect((await run({ names: ['busy'] })).deny).toContain('still working')
+  expect((await run({ names: [] })).deny).toContain('Missing')
+  expect(ran).toEqual([])
+})
+
 test('26. Live A omits generic key buttons, keeps choices + ↑ submit Input, Copy shows ✓ Copied, and blocked no-choice promotes callout', async ($, on) => {
   const clock = mock.clock(on, { now: 1797346000000 })
   const copied: { text: string; surface?: string }[] = []

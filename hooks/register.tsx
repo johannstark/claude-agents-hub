@@ -1276,11 +1276,10 @@ export const register: Register = on => {
       .register({
         name: 'end_agent',
         description:
-          'End one idle, done, or exited agent belonging to this session (by name or address). Refuses working, blocked, or other sessions\' agents.',
+          'End one or more idle, done, or exited agents belonging to this session (by name or address; pass `name` for one or `names` for several). Each agent is judged independently: working, blocked, or other sessions\' agents are refused without blocking the rest, and the result lists which were ended and which were refused.',
         inputSchema: {
           type: 'object',
-          properties: { name: { type: 'string' } },
-          required: ['name'],
+          properties: { name: { type: 'string' }, names: { type: 'array', items: { type: 'string' } } },
           additionalProperties: false,
         },
         isDestructive: true,
@@ -1358,48 +1357,65 @@ export const register: Register = on => {
   }).catch(() => ({ text: "Couldn't open the Agents Hub sidebar.", isTextDisplayOnly: true }))
 
   on('tool.run', { tool: 'mcp__agents-hub__end_agent' }, async ($, e) => {
-    const query = typeof e.name === 'string' ? e.name.trim() : ''
-    if (!query) return { deny: 'Missing agent name or address.' }
+    const asNames = (v: unknown) => (Array.isArray(v) ? v : [v]).filter((n): n is string => typeof n === 'string')
+    const queries = uniq([...asNames(e.name), ...(Array.isArray(e.names) ? asNames(e.names) : [])].map(n => n.trim()).filter(n => n.length > 0))
+    if (queries.length === 0) return { deny: 'Missing agent name or address.' }
     const fleet = await read($, fleetA)
     const mine = new Set(await read($, mineA))
     const subs = (await read($, subsA)) as Record<string, SubAgent>
-
     const ownHerdr = Object.values(fleet.agents).filter(a => mine.has(a.address))
-    const matchedOwnHerdr =
-      ownHerdr.find(a => a.address === query) ?? ownHerdr.find(a => a.name === query || displayName(a) === query)
-    if (matchedOwnHerdr) {
-      const g = groupOf(matchedOwnHerdr)
-      if (g === 'working' || g === 'needs-you') {
-        const why = g === 'needs-you' ? 'is blocked' : 'is still working'
-        return { deny: `${displayName(matchedOwnHerdr)} ${why}: ask the person, or interrupt it first.` }
-      }
-      const name = await removeHerdrAgent($, matchedOwnHerdr.address, { by: 'claude' })
-      const text = `Ended ${name} (${matchedOwnHerdr.address}).`
-      return { result: text, content: [{ type: 'text' as const, text }] }
-    }
-
     const subList = Object.values(subs)
-    const matchedSub =
-      subList.find(s => s.id === query || SUB + s.id === query) ?? subList.find(s => s.name === query)
-    if (matchedSub) {
-      const g = subGroup(matchedSub)
-      if (g === 'working' || g === 'needs-you') {
-        const why = g === 'needs-you' ? 'is blocked' : 'is still working'
-        return { deny: `${matchedSub.name} ${why}: ask the person, or interrupt it first.` }
+
+    // Each agent is judged on its own: one refusal never blocks the others.
+    const endOne = async (query: string): Promise<{ ok: boolean; text: string }> => {
+      const matchedOwnHerdr =
+        ownHerdr.find(a => a.address === query) ?? ownHerdr.find(a => a.name === query || displayName(a) === query)
+      if (matchedOwnHerdr) {
+        const g = groupOf(matchedOwnHerdr)
+        if (g === 'working' || g === 'needs-you') {
+          const why = g === 'needs-you' ? 'is blocked' : 'is still working'
+          return { ok: false, text: `${displayName(matchedOwnHerdr)} ${why}: ask the person, or interrupt it first.` }
+        }
+        const name = await removeHerdrAgent($, matchedOwnHerdr.address, { by: 'claude' })
+        return { ok: true, text: `Ended ${name} (${matchedOwnHerdr.address}).` }
       }
-      const name = await dismissSubAgent($, matchedSub, { by: 'claude' })
-      const text = `Ended ${name}.`
-      return { result: text, content: [{ type: 'text' as const, text }] }
+
+      const matchedSub =
+        subList.find(s => s.id === query || SUB + s.id === query) ?? subList.find(s => s.name === query)
+      if (matchedSub) {
+        const g = subGroup(matchedSub)
+        if (g === 'working' || g === 'needs-you') {
+          const why = g === 'needs-you' ? 'is blocked' : 'is still working'
+          return { ok: false, text: `${matchedSub.name} ${why}: ask the person, or interrupt it first.` }
+        }
+        const name = await dismissSubAgent($, matchedSub, { by: 'claude' })
+        return { ok: true, text: `Ended ${name}.` }
+      }
+
+      const foreignHerdr = Object.values(fleet.agents).find(
+        a => !mine.has(a.address) && (a.address === query || a.name === query || displayName(a) === query),
+      )
+      if (foreignHerdr) {
+        return {
+          ok: false,
+          text: `${displayName(foreignHerdr)} was not started by this session: cannot end another session's agent.`,
+        }
+      }
+      return { ok: false, text: `No agent "${query}" found in this session.` }
     }
 
-    const foreignHerdr = Object.values(fleet.agents).find(
-      a => !mine.has(a.address) && (a.address === query || a.name === query || displayName(a) === query),
-    )
-    if (foreignHerdr) {
-      return { deny: `${displayName(foreignHerdr)} was not started by this session: cannot end another session's agent.` }
-    }
-
-    return { deny: `No agent "${query}" found in this session.` }
+    const results: { ok: boolean; text: string }[] = []
+    for (const q of queries) results.push(await endOne(q))
+    const lines =
+      queries.length === 1
+        ? results.map(r => r.text)
+        : [
+            ...results.filter(r => r.ok).map(r => `Ended: ${r.text.replace(/^Ended /, '')}`),
+            ...results.filter(r => !r.ok).map(r => `Refused: ${r.text}`),
+          ]
+    const text = lines.join('\n')
+    if (!results.some(r => r.ok)) return { deny: text }
+    return { result: text, content: [{ type: 'text' as const, text }] }
   }).catch(() => ({ deny: "Couldn't end agent." }))
 
   // Attribution: a Bash call that runs `hc run` hands us the new terminals' addresses.
