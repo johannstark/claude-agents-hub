@@ -1,6 +1,6 @@
 {
   "name": "agents-hub",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "agents-hub: a sidebar that tracks the agents this session starts, Herdr terminals and Claude subagents, with live views, pets and plan quota.",
   "types": "./types/index.d.ts"
 }

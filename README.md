@@ -46,6 +46,16 @@ claude plugin marketplace add /path/to/claude-agents-hub
 claude plugin install agents-hub@claude-agents-hub --scope user
 ```
 
+## Update
+
+```
+claude plugin marketplace update claude-agents-hub
+claude plugin update agents-hub@claude-agents-hub
+```
+
+Then restart Claude Code, or start a new session in the desktop app: sessions already open keep the version they
+started with. Installed from a local clone? `git pull` in the clone and start a new session.
+
 ## Privacy
 
 agents-hub reads only local state: Herdr's event stream, the session's own rate-limit figures and
