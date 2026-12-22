@@ -69,6 +69,8 @@ export type Conn = 'connecting' | 'ok' | 'offline' | 'missing'
 
 /** What the person has opened or toggled in the sidebar. */
 export type ViewState = {
+  /** Whose agents the sidebar lists: this session's, or every session's. */
+  scope: 'session' | 'all'
   isAutoWake: boolean
   isFinishedOpen: boolean
   /** Addresses whose Peek is open. */

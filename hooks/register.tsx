@@ -56,7 +56,7 @@ import {
   transitionOf,
 } from './herdr'
 import { EMPTY_META, mergeMeta, metaFromArgv, metaFromScreen, metaLine } from './meta'
-import { BAND_H, bandRuns, bandSvg, orderSectors, type Sector } from './band'
+import { BAR_H, OPEN_BUTTON_SVG, OPEN_H, OPEN_W, TONE_HEX, bandSvg, barCells, dotSvg, progressOf } from './band'
 import { petGlyph, petSvg, phaseFor, shapeFor } from './pets'
 import type { Agent, Fleet, Group, Transition } from './types'
 import { GROUP_ORDER, SHAPES } from './types'
@@ -101,6 +101,7 @@ const HAZARD_STRIPE_SVG =
   `</pattern></defs><rect width="100%" height="4" fill="url(#hh-hz)"/></svg>`
 
 const VIEW0: ViewState = {
+  scope: 'session',
   isAutoWake: true,
   isFinishedOpen: false,
   peeks: [],
@@ -114,7 +115,7 @@ const fleetA = atom({ plugin: 'agents-hub', key: 'fleet' } as const, emptyFleet(
 const connA = atom({ plugin: 'agents-hub', key: 'conn' } as const, 'connecting' as Conn, { shape: 'conn-1' })
 const mineA = atom({ plugin: 'agents-hub', key: 'mine' } as const, [] as string[], { shape: 'mine-1' })
 const seenA = atom({ plugin: 'agents-hub', key: 'seen' } as const, [] as string[], { shape: 'seen-1' })
-const viewA = atom({ plugin: 'agents-hub', key: 'view' } as const, VIEW0, { shape: 'view-6' })
+const viewA = atom({ plugin: 'agents-hub', key: 'view' } as const, VIEW0, { shape: 'view-7' })
 const tailsA = atom({ plugin: 'agents-hub', key: 'tails' } as const, {} as Record<string, string>, {
   shape: 'tails-1',
 })
@@ -142,15 +143,6 @@ const streamsA = atom({ plugin: 'agents-hub', key: 'streams' } as const, {} as R
 })
 const quotaA = atom({ plugin: 'agents-hub', key: 'quota' } as const, QUOTA0, { shape: 'quota-1' })
 const CLAUDE_HUE = '#D97757'
-// The band's button, drawn as a Claude-orange pill (a mod cannot colour a native button).
-const OPEN_PILL_W = 122
-const OPEN_PILL_H = 24
-const OPEN_PILL_SVG =
-  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${OPEN_PILL_W} ${OPEN_PILL_H}" width="${OPEN_PILL_W}" height="${OPEN_PILL_H}">` +
-  `<rect width="${OPEN_PILL_W}" height="${OPEN_PILL_H}" rx="7" fill="#D97757"/>` +
-  `<text x="${OPEN_PILL_W / 2}" y="16" text-anchor="middle" fill="#FFFFFF" ` +
-  `font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="12" font-weight="500">Open Agents Hub</text>` +
-  `</svg>`
 // Card Live toggle pills on desktop: quiet gray when collapsed, green with softly pulsing dot when expanded.
 const LIVE_OFF_W = 46
 const LIVE_ON_W = 60
@@ -995,7 +987,6 @@ async function dismissSubAgent(
 }
 
 /** The band's agents at its last draw: its grow-in plays only when this changes. */
-let bandKey = ''
 
 const metaAt = new Map<string, number>()
 const metaQueue = new Set<string>()
@@ -1517,7 +1508,9 @@ export const register: Register = on => {
     const subAgents = Object.values(subs).map(subAsAgent)
     const everything = [...Object.values(fleet.agents), ...subAgents]
     const all = everything.filter(a => mine.has(a.address) || isAgent(a) || isSubAddress(a.address))
-    const shown = sortAgents(all)
+    const own = all.filter(a => mine.has(a.address) || isSubAddress(a.address))
+    const shown = sortAgents(view.scope === 'all' ? all : own)
+    const othersNeedYou = summarize(all)['needs-you'] - summarize(own)['needs-you']
     const counts = summarize(shown)
     const setView = (fn: (v: ViewState) => ViewState) => update($, viewA, v => fn(v ?? VIEW0))
 
@@ -1885,6 +1878,11 @@ export const register: Register = on => {
             liveToggle
           )}
           {!isMine && <Button key={`adopt-${id}`} label="Adopt" onPress={() => adopt($, [id])} />}
+          {!isMine && (
+            <Text key={`other-${id}`} size="caption" dimColor>
+              other chat
+            </Text>
+          )}
           {!isSub && (
             <Button
               key={`open-${id}`}
@@ -2268,7 +2266,28 @@ export const register: Register = on => {
             <Text size="caption" color={connText[conn][1]}>
               {connText[conn][0]}
             </Text>
+            <Box flexGrow={1} />
+            {conn !== 'missing' && (
+              <Box key="scope" flexDirection="row" gap="xs" alignItems="center" flexShrink={0}>
+                {([
+                  ['session', `This session ${own.length}`],
+                  ['all', `All ${all.length}`],
+                ] as const).map(([scope, label]) => (
+                  <Button
+                    key={`scope-${scope}`}
+                    label={label}
+                    variant={view.scope === scope ? 'primary' : 'secondary'}
+                    onPress={() => setView(v => ({ ...v, scope, confirm: null, confirmIdle: false }))}
+                  />
+                ))}
+              </Box>
+            )}
           </Box>
+          {view.scope === 'session' && othersNeedYou > 0 && (
+            <Text key="scope-alert" size="caption" color="warning" wrap="truncate-end">
+              ● {othersNeedYou} in other chats {othersNeedYou === 1 ? 'needs' : 'need'} you
+            </Text>
+          )}
           {conn === 'missing' ? (
             <Text size="footnote" dimColor>
               Install Herdr Core (hc) to track agents.
@@ -2495,94 +2514,112 @@ export const register: Register = on => {
     const mine = new Set(await read($, mineA))
     const view = await read($, viewA)
     const subs = (await read($, subsA)) as Record<string, SubAgent>
-    const list = [
+    const own = [
       ...Object.values(fleet.agents).filter(a => mine.has(a.address)),
       ...Object.values(subs).map(subAsAgent),
-    ].filter(a => groupOf(a) !== 'finished')
+    ]
+    const live = own.filter(a => groupOf(a) !== 'finished')
     const flash = await read($, flashA)
-    if (list.length === 0 && !flash) return next(e)
-    const counts = summarize(list)
+    if (live.length === 0 && !flash) return next(e)
+    // An agent that ended while one of these was around counts as done; older ones belong to earlier work.
+    const since = Math.min(...live.map(a => a.createdMs))
+    const list = own.filter(a => groupOf(a) !== 'finished' || (a.finishedMs ?? 0) >= since)
     const seen = new Set(await read($, seenA))
+    const shapes = await read($, shapesA)
     const band = $.ui.resolve(e)
     const { Box, Text, Button } = band
     const Svg = e.surface !== 'terminal' && 'Svg' in band ? band.Svg : undefined
-    const sectors: Sector[] = orderSectors(
-      list.map(a => ({ id: a.address, name: displayName(a), kind: a.kind, state: petStateOf(a, seen.has(a.address)) })),
+    const progress =
+      live.length > 0
+        ? progressOf(
+            list.map(a => ({
+              id: a.address,
+              name: displayName(a),
+              kind: a.kind,
+              state: petStateOf(a, seen.has(a.address)),
+            })),
+          )
+        : null
+    const isPaused = view.isAutoWake && wakeCount >= MAX_AUTO_WAKES
+    const paused = isPaused && (
+      <Text key="paused" size="caption" dimColor>
+        auto-wake paused
+      </Text>
     )
-    const key = sectors.map(s => s.id).join(',')
-    const isNew = key !== bandKey
-    bandKey = key
-    const TONE: Record<string, 'claude' | 'warning' | 'success' | 'error' | undefined> = {
-      working: 'claude',
-      'needs-you': 'warning',
-      done: 'success',
-      idle: 'success',
-      error: 'error',
-      finished: undefined,
-      track: undefined,
+    const openHub = () => {
+      paneOpened = true
+      return $.ui.open({ id: PANE, title: TITLE })
     }
-    // Desktop sizes an Svg by its markup, not its slot: give the Ledger the band's width in pixels and
-    // let a clipping Box hold it to the padded row, so it ends where the button does.
-    const bandPx = Math.max(160, Math.round((typeof e.props.bodyColumns === 'number' ? e.props.bodyColumns : 60) * 8.85))
-    const bar = Svg ? (
-      <Box key="band" width="100%" overflow="hidden">
-        <Svg
-          key="band-svg"
-          source={bandSvg(sectors, { entrance: isNew })}
-          alt={summaryText(counts)}
-          width={bandPx}
-          height={BAND_H}
-        />
-      </Box>
-    ) : (
-      <Box key="band" flexDirection="row">
-        {bandRuns(sectors, 36).map((r, i) => (
-          <Text key={`run-${i}`} color={TONE[r.tone]} dimColor={r.tone === 'idle' || r.tone === 'finished' || r.tone === 'track'}>
-            {r.text}
-          </Text>
-        ))}
-      </Box>
-    )
+    const row = () => {
+      if (!progress) return null
+      const hue = TONE_HEX[progress.tone]
+      const count = `×${progress.total}`
+      if (!Svg) {
+        const cells = barCells(progress, 24)
+        return (
+          <Box flexDirection="row" gap={1}>
+            <Text color={hue}>●</Text>
+            <Text>
+              <Text color={hue}>{cells.filled}</Text>
+              <Text dimColor>{cells.rest}</Text>
+            </Text>
+            <Text>{progress.label}</Text>
+            <Text dimColor>{count}</Text>
+            {paused}
+            <Box flexGrow={1} />
+            <Button key="open-sidebar" plain label="Open ↗" onPress={openHub} />
+          </Box>
+        )
+      }
+      const { lead } = progress
+      // Desktop sizes an Svg by its markup, not its slot: give the bar the room left beside the dot, pet, count and
+      // button. The width is an estimate: the spacer takes up any slack, so the button stays at the right edge.
+      const rowPx = (typeof e.props.bodyColumns === 'number' ? e.props.bodyColumns : 60) * 8.85
+      const barPx = Math.max(140, Math.round(rowPx - 140 - (isPaused ? 110 : 0)))
+      return (
+        <Box flexDirection="row" gap={1} alignItems="center" width="100%">
+          <Svg key="band-dot" source={dotSvg(progress.tone)} alt="" width={10} height={10} />
+          <Box key="band" flexShrink={1} minWidth={0} overflow="hidden">
+            <Svg key="band-svg" source={bandSvg(progress, barPx)} alt={progress.label} width={barPx} height={BAR_H} />
+          </Box>
+          <Box key="band-pet" flexShrink={0}>
+            <Svg
+              key="band-pet-svg"
+              source={petSvg({
+                shape: shapes[lead.id] ?? shapeFor(lead.name),
+                kind: lead.kind,
+                state: lead.state,
+                phaseMs: phaseFor(lead.name),
+                size: 24,
+              })}
+              alt={`${lead.name}: ${lead.state}`}
+              width={24}
+              height={24}
+            />
+          </Box>
+          <Box key="band-count" flexShrink={0}>
+            <Text dimColor tabular>
+              {count}
+            </Text>
+          </Box>
+          {paused}
+          <Box flexGrow={1} />
+          <Box key="band-open" flexShrink={0}>
+            <Button key="open-sidebar" plain label="Open Agents Hub" onPress={openHub}>
+              <Svg key="band-open-svg" source={OPEN_BUTTON_SVG} alt="Open Agents Hub" width={OPEN_W} height={OPEN_H} />
+            </Button>
+          </Box>
+        </Box>
+      )
+    }
     return (
       <Box flexDirection="column" gap={1} paddingX={1}>
-      {flash && (
-        <Text key="flash" color="claude" wrap="truncate-end">
-          ● {flash.text}
-        </Text>
-      )}
-      {list.length > 0 && (
-      <Box flexDirection="row" gap={1} alignItems="center">
-        <Text color={counts['needs-you'] > 0 ? 'warning' : undefined}>{summaryText(counts)}</Text>
-        {view.isAutoWake && (
-          <Text dimColor>{wakeCount >= MAX_AUTO_WAKES ? '· auto-wake paused' : '· auto-wake on'}</Text>
+        {flash && (
+          <Text key="flash" color="claude" wrap="truncate-end">
+            ● {flash.text}
+          </Text>
         )}
-        <Box flexGrow={1} />
-        {Svg ? (
-          <Button
-            key="open-sidebar"
-            plain
-            label="Open Agents Hub"
-            onPress={() => {
-              paneOpened = true
-              return $.ui.open({ id: PANE, title: TITLE })
-            }}
-          >
-            <Svg key="open-pill" source={OPEN_PILL_SVG} alt="Open Agents Hub" width={OPEN_PILL_W} height={OPEN_PILL_H} />
-          </Button>
-        ) : (
-          <Button
-            key="open-sidebar"
-            variant="primary"
-            label="Open Agents Hub"
-            onPress={() => {
-              paneOpened = true
-              return $.ui.open({ id: PANE, title: TITLE })
-            }}
-          />
-        )}
-      </Box>
-      )}
-        {list.length > 0 && bar}
+        {row()}
       </Box>
     )
   })

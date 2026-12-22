@@ -70,4 +70,4 @@ Finish agents once you have verified and accepted their work:
 
 When the user asks to see, watch, or interact with an agent:
 - Point them to its card in the **Agents Hub** sidebar: **Live** (or **Answer** when blocked) to watch output and reply, or **Open in Herdr ↗** to focus its terminal.
-- If the sidebar isn't open, tell them to run `/agents-hub` or click **Open Agents Hub** above the prompt.
+- If the sidebar isn't open, tell them to run `/agents-hub` or click the open button in the band above the prompt.

@@ -2,12 +2,6 @@ import type { AgentKind, PetState } from './types'
 
 export type Sector = { id: string; name: string; kind: AgentKind; state: PetState }
 
-/** Terminal fallback: coloured runs that together are exactly `cols` columns wide. */
-export type Run = {
-  text: string
-  tone: 'working' | 'needs-you' | 'done' | 'idle' | 'error' | 'finished' | 'track'
-}
-
 const STATE_RANK: Record<PetState, number> = {
   'needs-you': 0,
   working: 1,
@@ -30,10 +24,6 @@ export function orderSectors(sectors: readonly Sector[]): Sector[] {
 function fmt(n: number): string {
   const rounded = Math.round(n * 100) / 100
   return Object.is(rounded, -0) ? '0' : String(rounded)
-}
-
-function clamp(n: number, lo: number, hi: number): number {
-  return Math.min(hi, Math.max(lo, n))
 }
 
 function cleanName(name: string): string {
@@ -67,272 +57,132 @@ function fitName(rawName: string, maxChars: number): string {
   return `${chars.slice(0, maxChars - 1).join('').trimEnd()}…`
 }
 
-function safeState(state: PetState): PetState {
-  return Object.hasOwn(STATE_RANK, state) ? state : 'idle'
+export type BandTone = 'needs-you' | 'error' | 'working' | 'done'
+
+export type Progress = {
+  /** Agents with nothing left to do, of all agents counted. */
+  done: number
+  total: number
+  tone: BandTone
+  /** The pill's words: who needs you, who failed, else "2 of 4 done". */
+  label: string
+  /** The agent the band's pet stands for: the most urgent one. */
+  lead: Sector
+  isMoving: boolean
 }
 
-/** Height of the ledger band in CSS pixels; the width is always the slot's (100%). */
-export const BAND_H = 16
-
-/** Warm neutrals, one clay accent (reserved for needs-you). Classes: s* = stroke, f* = fill. */
-const PALETTE_CSS =
-  'text{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui}' +
-  '.si{stroke:#3D3D3A}.sc{stroke:#D97757}.sr{stroke:#B42318}' +
-  '.fi{fill:#3D3D3A}.fm{fill:#73726C}.fc{fill:#C6613F}.fr{fill:#B42318}' +
-  '@media (prefers-color-scheme: dark){' +
-  '.si{stroke:#E8E6DC}.sr{stroke:#F97066}' +
-  '.fi{fill:#E8E6DC}.fm{fill:#A6A39A}.fc{fill:#E58B6B}.fr{fill:#F97066}}'
-
-/**
- * Names are truncated for two assumed widths. The narrow cut shows by default; the wide cut
- * replaces it when the image itself is at least WIDE_W px wide (media queries inside an SVG image
- * see the image's own size). Without media query support the narrow cut is the safe fallback.
- */
-const NARROW_W = 400
-const WIDE_W = 640
-const TIER_CSS = `.tw{display:none}@media (min-width:${WIDE_W}px){.tn{display:none}.tw{display:inline}}`
-
-type Motion = { on: boolean; entrance: boolean }
-
-function motionOf(opts?: { reducedMotion?: boolean; entrance?: boolean }): Motion {
-  const on = opts?.reducedMotion !== true
-  return { on, entrance: on && opts?.entrance !== false }
-}
-
-type Dash = { period: number; dash: number; dur: number }
-
-/** One flat dash per working segment, sized to the segment and moving at ~60px/s. */
-function dashFor(n: number): Dash {
-  const cellW = 600 / Math.max(1, n)
-  const period = Math.round(clamp(cellW * 1.5, 90, 360))
-  const dash = Math.max(12, Math.round(period * 0.3))
-  const dur = Math.round(clamp(period / 60, 2.2, 6) * 10) / 10
-  return { period, dash, dur }
-}
-
-function motionCss(
-  m: Motion,
-  d: Dash,
-  flags: { working: boolean; breathe: boolean },
-): string {
-  if (!m.on) return ''
-  let css = ''
-  if (m.entrance) css += '.en{animation:en .32s ease-out both}@keyframes en{from{opacity:0}}'
-  if (flags.working) {
-    css +=
-      `.wd{animation:wd ${d.dur}s linear infinite}` +
-      `@keyframes wd{from{stroke-dashoffset:${d.dash}}to{stroke-dashoffset:${d.dash - d.period}}}`
-  }
-  if (flags.breathe) css += '.ny{animation:ny 2.8s ease-in-out infinite}@keyframes ny{50%{opacity:.5}}'
-  css += '@media (prefers-reduced-motion: reduce){*{animation:none!important}.wd{display:none}.wb{stroke-opacity:1}}'
-  return css
-}
-
-function doc(H: number, css: string, body: string): string {
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="${H}"><style>${css}</style>${body}</svg>`
-}
-
-/** One agent's slot: a nested <svg> at a percentage x/width, which clips whatever it holds. */
-function cell(i: number, n: number, H: number, inner: string, m: Motion): string {
-  const body = m.entrance
-    ? `<g class="en"${i > 0 ? ` style="animation-delay:${i * 40}ms"` : ''}>${inner}</g>`
-    : inner
-  return `<svg x="${fmt((i * 100) / n)}%" width="${fmt(100 / n)}%" height="${H}">${body}</svg>`
-}
-
-/**
- * A round-capped stroke that fills its cell minus `gap / 2` px at each end, at any cell width:
- * the line runs from 2c to 100% and is shifted left by c, where c = (h + gap) / 2.
- */
-function rule(y: number, h: number, gap: number, attrs: string): string {
-  const c = (h + gap) / 2
-  return (
-    `<line x1="${fmt(2 * c)}" x2="100%" y1="${fmt(y)}" y2="${fmt(y)}" transform="translate(-${fmt(c)})" ` +
-    `stroke-width="${fmt(h)}" stroke-linecap="round" ${attrs}/>`
-  )
-}
-
-/** The moving dash that makes a working segment look alive. */
-function workDash(y: number, h: number, gap: number, d: Dash, k: number, attrs: string): string {
-  const delay = k > 0 ? ` style="animation-delay:-${fmt((k * d.dur * 0.38) % d.dur)}s"` : ''
-  return rule(y, h, gap, `${attrs} stroke-dasharray="${d.dash} ${d.period - d.dash}"${delay}`)
-}
-
-/** Narrow and wide cuts of a label; `render(text, tierClass)` draws one. */
-function labels(
-  name: string,
-  n: number,
-  reserve: number,
-  charW: number,
-  render: (text: string, tier: string) => string,
-): { svg: string; tiered: boolean } {
-  const narrow = fitName(name, Math.floor((NARROW_W / n - reserve) / charW))
-  const wide = fitName(name, Math.floor((WIDE_W / n - reserve) / charW))
-  if (narrow === wide) return { svg: narrow ? render(escapeXml(narrow), '') : '', tiered: false }
-  return {
-    svg: (narrow ? render(escapeXml(narrow), ' tn') : '') + (wide ? render(escapeXml(wide), ' tw') : ''),
-    tiered: true,
-  }
-}
-
-type TextStyle = { cls: string; weight: number; opacity?: number }
-
-const LEDGER_TEXT: Record<PetState, TextStyle> = {
-  'needs-you': { cls: 'fc', weight: 600 },
-  working: { cls: 'fi', weight: 500 },
-  done: { cls: 'fm', weight: 500 },
-  idle: { cls: 'fm', weight: 500, opacity: 0.75 },
-  error: { cls: 'fr', weight: 500 },
-  finished: { cls: 'fi', weight: 500, opacity: 0.35 },
-}
-
-function textAttrs(t: TextStyle, tier: string): string {
-  return (
-    `font-size="10.5" font-weight="${t.weight}" class="${t.cls}${tier}"` +
-    (t.opacity !== undefined ? ` fill-opacity="${t.opacity}"` : '')
-  )
-}
-
-/** Full SVG document for the desktop app: Ledger — each agent's name over a 2px rule. */
-export function bandSvg(
-  sectors: readonly Sector[],
-  opts?: { width?: number; reducedMotion?: boolean; entrance?: boolean },
-): string {
-  const H = BAND_H
-  const h = 2
-  const gap = 6
-  const ruleY = 14
-  const baseY = 9.5
-  const padR = 5
-  const m = motionOf(opts)
+/** What the band says about these agents; null when there are none to show. */
+export function progressOf(sectors: readonly Sector[]): Progress | null {
   const ordered = orderSectors(sectors)
-  const n = ordered.length
-  if (n === 0) {
-    return doc(
-      H,
-      PALETTE_CSS,
-      cell(0, 1, H, rule(ruleY, h, gap, 'class="si" stroke-opacity=".1"'), { on: false, entrance: false }),
-    )
+  const lead = ordered[0]
+  if (!lead) return null
+  const of = (state: PetState) => ordered.filter(s => s.state === state)
+  const done = of('done').length + of('idle').length + of('finished').length
+  const total = ordered.length
+  const blocked = of('needs-you')
+  const failed = of('error')
+  const isMoving = of('working').length > 0
+  const say = (list: Sector[], one: string, many: string) =>
+    list.length === 1 ? `${fitName(list[0]!.name, 20) || list[0]!.id} ${one}` : `${list.length} ${many}`
+  if (blocked.length > 0) {
+    return { done, total, isMoving, tone: 'needs-you', label: say(blocked, 'needs you', 'need you'), lead }
   }
-  const d = dashFor(n)
-  const states = ordered.map(s => safeState(s.state))
-  let k = 0
-  let tiered = false
-  const body = ordered
-    .map((sector, i) => {
-      const st = states[i] ?? 'idle'
-      let inner = ''
-      switch (st) {
-        case 'needs-you':
-          inner = rule(ruleY, h, gap, `class="sc${m.on ? ' ny' : ''}"`)
-          break
-        case 'working':
-          inner = rule(ruleY, h, gap, `class="si wb" stroke-opacity="${m.on ? '.2' : '1'}"`)
-          if (m.on) inner += workDash(ruleY, h, gap, d, k++, 'class="si wd"')
-          break
-        case 'done':
-          inner = rule(ruleY, h, gap, 'class="si" stroke-opacity=".5"')
-          break
-        case 'idle':
-          inner = rule(ruleY, h, gap, 'class="si" stroke-opacity=".2"')
-          break
-        case 'error':
-          inner = rule(ruleY, h, gap, 'class="sr"')
-          break
-        case 'finished':
-          inner = rule(ruleY, h, gap, 'class="si" stroke-opacity=".08"')
-          break
-      }
-      const t = LEDGER_TEXT[st]
-      const label = labels(sector.name, n, gap / 2 + padR + 1, t.weight >= 600 ? 6.3 : 6, (text, tier) =>
-        `<text x="${fmt(gap / 2 + padR)}" y="${baseY}" ${textAttrs(t, tier)}>${text}</text>`,
-      )
-      tiered ||= label.tiered
-      // The inner <svg> is shifted left by padR, so its right edge (the clip) sits padR px inside the cell.
-      if (label.svg) inner += `<svg x="-${padR}" width="100%" height="${H}">${label.svg}</svg>`
-      return cell(i, n, H, inner, m)
+  if (failed.length > 0) {
+    return { done, total, isMoving, tone: 'error', label: say(failed, 'hit an error', 'hit errors'), lead: failed[0]! }
+  }
+  return { done, total, isMoving, tone: done === total ? 'done' : 'working', label: `${done} of ${total} done`, lead }
+}
+
+export const TONE_HEX: Record<BandTone, string> = {
+  'needs-you': '#EF9F27',
+  error: '#F97066',
+  working: '#D97757',
+  done: '#6FBF73',
+}
+/** Pill text: dark enough to read on its tone. */
+const TONE_INK: Record<BandTone, string> = {
+  'needs-you': '#3A1F02',
+  error: '#3D0A06',
+  working: '#2A120A',
+  done: '#0D2E10',
+}
+
+/** Height of the pixel bar in CSS pixels. */
+export const BAR_H = 20
+const CELL = 5
+const PIXEL = 3.5
+const PHASES = 6
+
+/** Stable 0..1 noise for one cell, so a redraw never moves the pixels. */
+function noise(x: number, y: number): number {
+  let h = Math.imul(x + 1, 0x9e3779b1) ^ Math.imul(y + 1, 0x85ebca77)
+  h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d)
+  h ^= h >>> 12
+  return (h >>> 0) / 0x100000000
+}
+
+/**
+ * The pixel bar: a track of small squares, dense up to the progress point and sparse after it, with the status pill
+ * at that point. The squares flicker only while an agent works, and never with reduced motion.
+ */
+export function bandSvg(p: Progress, width: number): string {
+  const w = Math.max(80, Math.round(width))
+  const hue = TONE_HEX[p.tone]
+  const pillW = Math.min(w, Math.round(Array.from(p.label).length * 6.2 + 26))
+  const at = (w * p.done) / p.total
+  const cx = fmt(Math.min(w - pillW / 2, Math.max(pillW / 2, at)))
+  const paths: string[] = Array.from({ length: PHASES * 2 }, () => '')
+  for (let x = 0; x * CELL + PIXEL <= w; x += 1) {
+    for (let y = 0; y * CELL + PIXEL <= BAR_H; y += 1) {
+      const isDone = x * CELL < at
+      if (noise(x, y) > (isDone ? 0.5 : 0.12)) continue
+      const phase = Math.floor(noise(x + 7919, y) * PHASES)
+      paths[phase + (isDone ? 0 : PHASES)] += `M${x * CELL + 1} ${y * CELL + 0.75}h${PIXEL}v${PIXEL}h-${PIXEL}z`
+    }
+  }
+  const pixels = paths
+    .map((d, i) => {
+      if (!d) return ''
+      const phase = i % PHASES
+      const rest = [0.9, 0.45, 0.7, 0.3, 0.8, 0.55][phase]!
+      const style = p.isMoving ? ` class="px" style="animation-delay:-${fmt(phase * 0.43)}s"` : ''
+      return `<g opacity="${i < PHASES ? 0.85 : 0.4}"><path${style} opacity="${rest}" d="${d}"/></g>`
     })
     .join('')
-  const css =
-    PALETTE_CSS +
-    (tiered ? TIER_CSS : '') +
-    motionCss(m, d, { working: states.includes('working'), breathe: states.includes('needs-you') })
-  return doc(H, css, body)
+  const motion = p.isMoving
+    ? '.px{animation:px 2.6s ease-in-out infinite}@keyframes px{0%,100%{opacity:.9}50%{opacity:.12}}' +
+      '@media (prefers-reduced-motion: reduce){.px{animation:none}}'
+    : ''
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${BAR_H}" width="${w}" height="${BAR_H}">` +
+    `<style>.tr{fill:#E8E6DC}@media (prefers-color-scheme: dark){.tr{fill:#2B2B29}}${motion}</style>` +
+    `<clipPath id="ah-bar"><rect width="${w}" height="${BAR_H}" rx="${BAR_H / 2}"/></clipPath>` +
+    `<g clip-path="url(#ah-bar)"><rect class="tr" width="${w}" height="${BAR_H}"/><g fill="${hue}">${pixels}</g></g>` +
+    `<rect x="${fmt(Number(cx) - pillW / 2)}" width="${pillW}" height="${BAR_H}" rx="${BAR_H / 2}" fill="${hue}"/>` +
+    `<text x="${cx}" y="14" text-anchor="middle" font-size="11" font-weight="600" fill="${TONE_INK[p.tone]}" ` +
+    `font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif">${escapeXml(p.label)}</text></svg>`
+  )
 }
 
-function distributeCells(totalCells: number, count: number): number[] {
-  const base = Math.floor(totalCells / count)
-  const rem = totalCells % count
-  const widths: number[] = []
-  for (let i = 0; i < count; i++) {
-    widths.push(base + (i < rem ? 1 : 0))
-  }
-  return widths
+/** The row's status dot. */
+export function dotSvg(tone: BandTone): string {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" width="10" height="10"><circle cx="5" cy="5" r="4.5" fill="${TONE_HEX[tone]}"/></svg>`
 }
 
-/** Terminal fallback: coloured runs that together are exactly `cols` columns wide. */
-export function bandRuns(sectors: readonly Sector[], cols: number): Run[] {
-  const total = Number.isFinite(cols) ? Math.max(0, Math.floor(cols)) : 0
-  if (total === 0) return []
+export const OPEN_W = 30
+export const OPEN_H = 24
+/** The band's open button: an arrow leaving a square, on a button face (a mod cannot put an icon on a native button). */
+export const OPEN_BUTTON_SVG =
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${OPEN_W} ${OPEN_H}" width="${OPEN_W}" height="${OPEN_H}">` +
+  '<style>rect{fill:#E8E6DC}path{stroke:#3D3D3A}' +
+  '@media (prefers-color-scheme: dark){rect{fill:#454542}path{stroke:#E8E6DC}}</style>' +
+  `<rect width="${OPEN_W}" height="${OPEN_H}" rx="7"/>` +
+  '<path transform="translate(7 4)" d="M12.5 9v3A1.5 1.5 0 0 1 11 13.5H4A1.5 1.5 0 0 1 2.5 12V5A1.5 1.5 0 0 1 4 3.5h3M9.5 2.5h4v4M13.5 2.5 7.5 8.5" ' +
+  'fill="none" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>'
 
-  if (sectors.length === 0) {
-    return [{ text: '▱'.repeat(total), tone: 'track' }]
-  }
-
-  const ordered = orderSectors(sectors)
-  const n = ordered.length
-
-  // All sectors fit with at least 1 cell each and 1 space between adjacent sectors.
-  if (2 * n - 1 <= total) {
-    const avail = total - (n - 1)
-    const widths = distributeCells(avail, n)
-    const runs: Run[] = []
-    ordered.forEach((sector, i) => {
-      if (i > 0) runs.push({ text: ' ', tone: 'track' })
-      const width = widths[i] ?? 1
-      runs.push({ text: '▰'.repeat(width), tone: safeState(sector.state) })
-    })
-    return runs
-  }
-
-  // More sectors than fit: show as many sectors `k` as possible plus a trailing `+N` run.
-  let bestK = 0
-  for (let k = n - 1; k >= 1; k--) {
-    const tagLen = `+${n - k}`.length
-    if (2 * k + tagLen <= total) {
-      bestK = k
-      break
-    }
-  }
-
-  if (bestK >= 1) {
-    const tag = `+${n - bestK}`
-    const remaining = total - bestK - tag.length
-    const widths = distributeCells(remaining, bestK)
-    const runs: Run[] = []
-    for (let i = 0; i < bestK; i++) {
-      const sector = ordered[i]
-      if (!sector) continue
-      if (i > 0) runs.push({ text: ' ', tone: 'track' })
-      const width = widths[i] ?? 1
-      runs.push({ text: '▰'.repeat(width), tone: safeState(sector.state) })
-    }
-    runs.push({ text: ' ', tone: 'track' })
-    runs.push({ text: tag, tone: 'track' })
-    return runs
-  }
-
-  // Not enough room for even 1 sector + space + `+N`; emit `+N` alone if it fits.
-  const allTag = `+${n}`
-  if (allTag.length <= total) {
-    const runs: Run[] = []
-    const pad = total - allTag.length
-    if (pad > 0) runs.push({ text: '▱'.repeat(pad), tone: 'track' })
-    runs.push({ text: allTag, tone: 'track' })
-    return runs
-  }
-
-  // Extremely tiny `cols` where even `+N` exceeds `cols`.
-  const first = ordered[0]
-  return [{ text: '▰'.repeat(total), tone: first ? safeState(first.state) : 'track' }]
+/** Terminal bar: `cols` cells, filled up to the progress point. */
+export function barCells(p: Progress, cols: number): { filled: string; rest: string } {
+  const total = Math.max(0, Math.floor(cols))
+  const filled = Math.round((total * p.done) / p.total)
+  return { filled: '▰'.repeat(filled), rest: '▱'.repeat(total - filled) }
 }

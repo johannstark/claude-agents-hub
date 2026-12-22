@@ -615,7 +615,7 @@ test('6. loop guard pauses at 5 consecutive wakes with visible note & band, then
       view: {},
     },
   })
-  expect((await band.find({ type: 'Text', text: /auto-wake paused/ }))?.text).toBe('· auto-wake paused')
+  expect((await band.find({ type: 'Text', text: /auto-wake paused/ }))?.text).toBe('auto-wake paused')
   await band.unmount()
 
   // User sends a composer prompt -> resets guard -> next finish wakes again

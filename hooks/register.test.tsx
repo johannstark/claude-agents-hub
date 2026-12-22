@@ -205,7 +205,7 @@ function stubHost(
   })
 }
 
-test('1. pane with no agents shows empty text and no scope toggle on desktop and terminal', async ($, on) => {
+test('1. pane with no agents shows empty text and the scope toggle on desktop and terminal', async ($, on) => {
   mock.clock(on, { now: 10_000 })
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({
@@ -222,8 +222,8 @@ test('1. pane with no agents shows empty text and no scope toggle on desktop and
     })
     expect(empty?.text).toBe('Herdr agents and Claude subagents show up here.')
     expect((await ui.find({ type: 'Text', text: /No agents/ }))?.text).toBe('No agents')
-    expect(await ui.find({ key: 'scope-session' })).toBeUndefined()
-    expect(await ui.find({ key: 'scope-all' })).toBeUndefined()
+    expect((await ui.find({ key: 'scope-session', type: 'Button' }))?.props.label).toBe('This session 0')
+    expect((await ui.find({ key: 'scope-all', type: 'Button' }))?.props.label).toBe('All 0')
     const wakeBtn = await ui.find({ key: 'autowake', type: 'Button' })
     expect(wakeBtn?.props.label).toBe('On')
     expect(wakeBtn?.props.variant).toBe('primary')
@@ -323,7 +323,7 @@ test('3. pressing Peek on a session card shows Live tail on desktop and terminal
   }
 })
 
-test('4. single list shows non-session agents immediately with Adopt and excludes plain zsh shells', async ($, on) => {
+test('4. All shows agents of other sessions with Adopt and excludes plain zsh shells', async ($, on) => {
   const clock = mock.clock(on, { now: 10_000 })
   const snapshot = JSON.parse(SAMPLE_LINES[0]) as { seq: number; terminals: unknown[] }
   const foreignAgent = makeTerminal({
@@ -351,9 +351,9 @@ test('4. single list shows non-session agents immediately with Adopt and exclude
       surface,
       props: PANE_PROPS,
     })
+    await ui.press({ key: 'scope-all' })
 
-    expect(await ui.find({ key: 'scope-session' })).toBeUndefined()
-    expect(await ui.find({ key: 'scope-all' })).toBeUndefined()
+    expect((await ui.find({ type: 'Text', text: /^other chat$/ }))?.text).toBe('other chat')
     expect((await ui.find({ type: 'Text', text: /gem-foreign/ }))?.text).toBe('gem-foreign')
     expect((await ui.find({ key: 'adopt-t1f', type: 'Button' }))?.props.label).toBe('Adopt')
     expect(await ui.find({ type: 'Text', text: /\bzsh\b|t5|t13|demo-app/ })).toBeUndefined()
@@ -402,8 +402,15 @@ test('5. AbovePrompt defers to next when session has no agents and draws summary
       props: ABOVE_PROPS,
     })
     expect(await activeBand.keepsBeneath()).toBe(false)
-    expect((await activeBand.find({ type: 'Text', text: /1 active/ }))?.text).toBe('1 active')
-    expect((await activeBand.find({ key: 'open-sidebar', type: 'Button' }))?.props.label).toBe('Open Agents Hub')
+    if (surface === 'desktop') {
+      expect((await activeBand.findAll({ type: 'Svg' })).some(s => s.props.alt === '0 of 1 done')).toBe(true)
+      expect((await activeBand.findAll({ type: 'Svg' })).some(s => s.props.alt === 'Open Agents Hub')).toBe(true)
+    } else {
+      expect(await activeBand.find({ type: 'Text', text: /^0 of 1 done$/ })).toBeDefined()
+    }
+    expect((await activeBand.find({ key: 'open-sidebar', type: 'Button' }))?.props.label).toBe(
+      surface === 'desktop' ? 'Open Agents Hub' : 'Open ↗',
+    )
     await activeBand.unmount()
   }
 })
@@ -627,7 +634,7 @@ test('9. card shows Gemini/Claude fallback before hc read lands, then parsed met
   }
 })
 
-test('10. AbovePrompt band summary uses needs you · active · idle wording', async ($, on) => {
+test('10. AbovePrompt names the agent that needs you and counts all four', async ($, on) => {
   const clock = mock.clock(on, { now: 10_000 })
   const agents = [
     makeTerminal({ address: 't7a', name: 'b1', app: 'claude', state: 'blocked', msg: 'Confirm', createdMs: 9400 }),
@@ -652,9 +659,13 @@ test('10. AbovePrompt band summary uses needs you · active · idle wording', as
       surface,
       props: ABOVE_PROPS,
     })
-    expect((await band.find({ type: 'Text', text: /1 needs you · 2 active · 1 idle/ }))?.text).toBe(
-      '1 needs you · 2 active · 1 idle',
-    )
+    if (surface === 'desktop') {
+      expect((await band.findAll({ type: 'Svg' })).some(s => s.props.alt === 'b1 needs you')).toBe(true)
+    } else {
+      expect(await band.find({ type: 'Text', text: /^b1 needs you$/ })).toBeDefined()
+    }
+    expect(await band.find({ type: 'Text', text: /^×4$/ })).toBeDefined()
+    await band.press({ key: 'open-sidebar' })
     await band.unmount()
   }
 })
@@ -1122,7 +1133,7 @@ test('18. subagent Open button calls $.ui.view, reports deny with say(), and Liv
   await ui.unmount()
 })
 
-test('19. AbovePrompt excludes finished Herdr terminals and subagents, and defers when only finished remain', async ($, on) => {
+test('19. AbovePrompt counts agents that ended meanwhile as done, and defers when only finished remain', async ($, on) => {
   const clock = mock.clock(on, { now: 80_000 })
   const activeAgent = makeTerminal({
     address: 't19a',
@@ -1169,7 +1180,7 @@ test('19. AbovePrompt excludes finished Herdr terminals and subagents, and defer
   await clock.settle()
 
   // With 1 active Herdr agent + 1 exited Herdr agent + 1 completed subagent:
-  // AbovePrompt counts and draws only the 1 active agent.
+  // AbovePrompt shows 2 of 3 done.
   for (const surface of SURFACES) {
     const band = await $.ui.mount({
       plugin: PLUGIN,
@@ -1178,13 +1189,14 @@ test('19. AbovePrompt excludes finished Herdr terminals and subagents, and defer
       props: ABOVE_PROPS,
     })
     expect(await band.keepsBeneath()).toBe(false)
-    expect((await band.find({ type: 'Text', text: /^1 active$/ }))?.text).toBe('1 active')
-    expect(await band.find({ type: 'Text', text: /finished/ })).toBeUndefined()
+    // The two that ended meanwhile count as done, but are never named.
     if (surface === 'desktop') {
-      const bandSvgEl = (await band.findAll({ type: 'Svg' })).find(s => s.props.alt !== 'Open Agents Hub')
-      expect(String(bandSvgEl?.props.source)).toContain('still-live')
-      expect(String(bandSvgEl?.props.source)).not.toContain('already-exited')
-      expect(String(bandSvgEl?.props.source)).not.toContain('sub-done')
+      const source = String((await band.findAll({ type: 'Svg' })).find(s => / done$/.test(String(s.props.alt)))?.props.source)
+      expect(source).toContain('2 of 3 done')
+      expect(source).not.toContain('already-exited')
+      expect(source).not.toContain('sub-done')
+    } else {
+      expect(await band.find({ type: 'Text', text: /^2 of 3 done$/ })).toBeDefined()
     }
     await band.unmount()
   }
@@ -1357,6 +1369,7 @@ test('22. corner ■ on working card and × on foreign card always require in-ca
     surface: 'desktop',
     props: PANE_PROPS,
   })
+  await ui.press({ key: 'scope-all' })
 
   // Press ■ on working own card: must open confirm and NOT kill/rm yet
   await ui.press({ key: 'end-t22w' })
@@ -1447,6 +1460,7 @@ test('23. End all idle confirms and ends own idle agents while skipping working 
     surface: 'desktop',
     props: PANE_PROPS,
   })
+  await ui.press({ key: 'scope-all' })
 
   expect((await ui.find({ key: 'end-all-idle', type: 'Button' }))?.props.label).toBe('End all idle')
   await ui.press({ key: 'end-all-idle' })
@@ -1821,6 +1835,7 @@ test('27. corner × works on FINISHED cards (own one-press rm, subagent dismiss,
     surface: 'desktop',
     props: PANE_PROPS,
   })
+  await ui.press({ key: 'scope-all' })
   await ui.press({ key: 'finished-toggle' })
   await clock.settle()
 
@@ -2124,6 +2139,7 @@ test('31. incomplete meta retries every 15s until complete, and caps retries at 
     surface: 'desktop',
     props: PANE_PROPS,
   })
+  await ui.press({ key: 'scope-all' })
   expect((await ui.find({ type: 'Text', text: /^Gemini 4 Neon$/ }))?.text).toBe('Gemini 4 Neon')
   expect(await ui.find({ type: 'Text', text: /Gemini 4 Neon · medium · auto/ })).toBeUndefined()
 
@@ -2213,6 +2229,7 @@ test('32. idle live agent refreshes meta every 2 minutes while finished agent is
     surface: 'desktop',
     props: PANE_PROPS,
   })
+  await ui.press({ key: 'scope-all' })
   expect((await ui.find({ type: 'Text', text: /Opus 5\.5 · high · auto/ }))?.text).toBe('Opus 5.5 · high · auto')
 
   // Mode switches mid-session while agent stays idle (no status event)

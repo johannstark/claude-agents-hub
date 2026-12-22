@@ -2,7 +2,7 @@
 
 A Claude Code sidebar, **Agents Hub**, to keep track of the agents your session starts without leaving the chat.
 
-**[What's new in v0.3.1](https://github.com/johannstark/claude-agents-hub/releases/tag/v0.3.1)** · [All releases](https://github.com/johannstark/claude-agents-hub/releases)
+**[What's new in v0.4.0](https://github.com/johannstark/claude-agents-hub/releases/tag/v0.4.0)** · [All releases](https://github.com/johannstark/claude-agents-hub/releases)
 
 ![The Agents Hub sidebar: agents that need you, working agents and the quota viewer](docs/screenshot.png)
 
