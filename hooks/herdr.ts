@@ -533,9 +533,177 @@ function segmentInvokesHcRun(words: string[]): boolean {
   return idx < words.length && words[idx] === 'run'
 }
 
+/** Reads a heredoc delimiter word at `start` (`EOF`, `'EOF'`, `"EOF"`, `\EOF`); null when there is none. */
+function readHeredocDelimiter(input: string, start: number): { word: string; end: number } | null {
+  let i = start
+  let word = ''
+  let isQuoted = false
+  while (i < input.length && !/[\s;|&<>()]/.test(input[i]!)) {
+    const ch = input[i]!
+    if (ch === "'" || ch === '"') {
+      const close = input.indexOf(ch, i + 1)
+      if (close < 0) return null
+      word += input.slice(i + 1, close)
+      isQuoted = true
+      i = close + 1
+    } else if (ch === '\\' && i + 1 < input.length) {
+      word += input[i + 1]
+      isQuoted = true
+      i += 2
+    } else {
+      word += ch
+      i += 1
+    }
+  }
+  return word || isQuoted ? { word, end: i } : null
+}
+
+/**
+ * The command without its heredocs: each `<<WORD` operator and its body are dropped, so body text is never read as
+ * shell. A `<<` that opens no heredoc stays as is: a here-string (`<<<`), a shift in `((...))`, or one in quotes or a
+ * comment. A heredoc with no closing line runs to the end of the command, as in the shell.
+ */
+export function stripHeredocs(command: string): string {
+  if (!command.includes('<<')) return command
+  type Frame = 'command' | 'paren' | 'tick' | 'double' | 'arithmetic'
+  const stack: Frame[] = ['command']
+  const pending: { word: string; isDash: boolean }[] = []
+  let out = ''
+  let i = 0
+  const take = (n: number) => {
+    out += command.slice(i, i + n)
+    i += n
+  }
+
+  while (i < command.length) {
+    const ch = command[i]!
+    const top = stack[stack.length - 1]!
+
+    if (ch === '\\') {
+      take(2)
+      continue
+    }
+    if (top === 'arithmetic') {
+      if (ch === '(') stack.push('arithmetic')
+      else if (ch === ')') stack.pop()
+      take(1)
+      continue
+    }
+    if (ch === '$' && command.startsWith('$((', i)) {
+      stack.push('arithmetic', 'arithmetic')
+      take(3)
+      continue
+    }
+    if (ch === '$' && command[i + 1] === '(') {
+      stack.push('paren')
+      take(2)
+      continue
+    }
+    if (ch === '`') {
+      if (top === 'tick') stack.pop()
+      else stack.push('tick')
+      take(1)
+      continue
+    }
+    if (ch === '"') {
+      if (top === 'double') stack.pop()
+      else stack.push('double')
+      take(1)
+      continue
+    }
+    if (top === 'double') {
+      take(1)
+      continue
+    }
+
+    // Shell code from here on: outside quotes, or in a $(...) or `...` within them.
+    if (ch === "'") {
+      const close = command.indexOf("'", i + 1)
+      take(close < 0 ? command.length - i : close + 1 - i)
+      continue
+    }
+    if (ch === '#' && (i === 0 || /[\s;|&()]/.test(command[i - 1]!))) {
+      const eol = command.indexOf('\n', i)
+      take(eol < 0 ? command.length - i : eol - i)
+      continue
+    }
+    if (ch === '(') {
+      if (command[i + 1] === '(') {
+        stack.push('arithmetic', 'arithmetic')
+        take(2)
+      } else {
+        stack.push('paren')
+        take(1)
+      }
+      continue
+    }
+    if (ch === ')') {
+      if (top === 'paren') stack.pop()
+      take(1)
+      continue
+    }
+    if (command.startsWith('<<<', i)) {
+      take(3)
+      continue
+    }
+    if (command.startsWith('<<', i)) {
+      const isDash = command[i + 2] === '-'
+      let at = i + (isDash ? 3 : 2)
+      while (command[at] === ' ' || command[at] === '\t') at += 1
+      const delimiter = readHeredocDelimiter(command, at)
+      if (!delimiter) {
+        take(2)
+        continue
+      }
+      pending.push({ word: delimiter.word, isDash })
+      out += ' '
+      i = delimiter.end
+      continue
+    }
+    if (ch === '\n' && pending.length > 0) {
+      take(1)
+      // The bodies follow this line, in the order their operators appeared.
+      for (const { word, isDash } of pending.splice(0, pending.length)) {
+        while (i < command.length) {
+          const eol = command.indexOf('\n', i)
+          const line = command.slice(i, eol < 0 ? command.length : eol).replace(/\r$/, '')
+          i = eol < 0 ? command.length : eol + 1
+          if ((isDash ? line.replace(/^\t+/, '') : line) === word) break
+        }
+      }
+      continue
+    }
+    take(1)
+  }
+  return out
+}
+
+/** The names and addresses a command ends: `hc kill <t>` / `hc rm <t>` (also `for n in a b; do hc rm $n`). */
+export function endedTargets(command: string): string[] {
+  const segments = stripHeredocs(command)
+    .split(/&&|\|\||;|\||\n/)
+    .map(s => s.trim().split(/\s+/).filter(w => w.length > 0))
+  const loops = new Map<string, string[]>()
+  for (const words of segments) {
+    if (words[0] === 'for' && words[2] === 'in' && words[1]) loops.set(words[1], words.slice(3))
+  }
+  const targets: string[] = []
+  for (const words of segments) {
+    const at = words.findIndex((w, i) => (w === 'hc' || w.endsWith('/hc')) && (words[i + 1] === 'kill' || words[i + 1] === 'rm'))
+    if (at < 0) continue
+    for (const w of words.slice(at + 2)) {
+      if (w.startsWith('-') || /[<>]/.test(w)) continue
+      const v = /^"?\$\{?(\w+)\}?"?$/.exec(w)
+      targets.push(...(v ? (loops.get(v[1] ?? '') ?? []) : [w.replace(/^["']|["']$/g, '')]))
+    }
+  }
+  return targets
+}
+
 /** Did this Bash command start a Herdr terminal? (`hc run`, also via full path or after `&&`/`;`.) */
-export function mentionsHcRun(command: string): boolean {
-  if (typeof command !== 'string' || !command.trim()) return false
+export function mentionsHcRun(source: string): boolean {
+  if (typeof source !== 'string' || !source.trim()) return false
+  const command = stripHeredocs(source)
 
   let currentWords: string[] = []
   let currentWord = ''

@@ -43,6 +43,7 @@ import {
   applyLine,
   displayName,
   emptyFleet,
+  endedTargets,
   formatElapsed,
   groupOf,
   isAgent,
@@ -663,25 +664,12 @@ async function tryWake($: $T) {
 /** Terminals this session ended on purpose: their exit is no news. */
 const quiet = new Set<string>()
 
-/** `hc kill <t>` / `hc rm <t>` in a command: the addresses it names, by address or name (also `for n in a b; do hc rm $n`). */
+/** Addresses of the terminals a command ends, which it may name by address or by name. */
 function endedBy(command: string): string[] {
-  const segments = command.split(/&&|\|\||;|\||\n/).map(s => s.trim().split(/\s+/).filter(w => w.length > 0))
-  const loops = new Map<string, string[]>()
-  for (const words of segments) {
-    if (words[0] === 'for' && words[2] === 'in' && words[1]) loops.set(words[1], words.slice(3))
-  }
-  const targets: string[] = []
-  for (const words of segments) {
-    const at = words.findIndex((w, i) => (w === 'hc' || w.endsWith('/hc')) && (words[i + 1] === 'kill' || words[i + 1] === 'rm'))
-    if (at < 0) continue
-    for (const w of words.slice(at + 2)) {
-      if (w.startsWith('-') || /[<>]/.test(w)) continue
-      const v = /^"?\$\{?(\w+)\}?"?$/.exec(w)
-      targets.push(...(v ? (loops.get(v[1] ?? '') ?? []) : [w.replace(/^["']|["']$/g, '')]))
-    }
-  }
   return uniq(
-    targets.flatMap(w => (live.agents[w] ? [w] : Object.values(live.agents).filter(a => a.name === w).map(a => a.address))),
+    endedTargets(command).flatMap(w =>
+      live.agents[w] ? [w] : Object.values(live.agents).filter(a => a.name === w).map(a => a.address),
+    ),
   )
 }
 
