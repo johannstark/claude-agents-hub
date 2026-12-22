@@ -2,9 +2,9 @@
 
 A Claude Code sidebar, **Agents Hub**, to keep track of the agents your session starts without leaving the chat.
 
-**[What's new in v0.4.0](https://github.com/johannstark/claude-agents-hub/releases/tag/v0.4.0)** · [All releases](https://github.com/johannstark/claude-agents-hub/releases)
+**[What's new in v0.4.1](https://github.com/johannstark/claude-agents-hub/releases/tag/v0.4.1)** · [All releases](https://github.com/johannstark/claude-agents-hub/releases)
 
-![The Agents Hub sidebar: agents that need you, working agents and the quota viewer](docs/screenshot.png)
+![The Agents Hub sidebar with three working agents, one in Live view, the quota viewer, and the progress band above the prompt](docs/screenshot.png)
 
 - **Subagent management with [Herdr](https://herdr.dev) or Claude Desktop**: track Herdr's Claude Code and Gemini agents alongside Claude's own subagents in Claude Code and the desktop app's Code tab.
 - **Live view of spawned agents**: watch live output, tool calls, and Herdr terminals right in the sidebar.
@@ -13,7 +13,9 @@ A Claude Code sidebar, **Agents Hub**, to keep track of the agents your session 
 
 Open it with `/agents-hub`.
 
-![A Herdr agent's Live view, with the band above the prompt](docs/screenshot-live.png)
+![Two agents waiting for folder trust, with answer buttons on their cards and an amber band](docs/screenshot-needs-you.png)
+
+![All four agents done: idle and finished cards in the sidebar and a green "4 of 4 done" band](docs/screenshot-done.png)
 
 ## When it fits
 

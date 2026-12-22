@@ -340,6 +340,8 @@ test('2. blocked Antigravity folder-trust prompt shows one button per choice on 
 
     expect(yesBtn).toBeDefined()
     expect(noBtn).toBeDefined()
+    // The help line under the menu is not a choice.
+    expect(buttons.filter(b => /Navigate/.test(String(b.props.label)))).toEqual([])
     expect(yesBtn?.key).toBeDefined()
 
     const press = ui.press({ key: yesBtn!.key! })

@@ -1188,7 +1188,8 @@ async function refreshTails($: $T) {
       const lines = out.stdout
         .replace(/\s+$/, '')
         .split('\n')
-        .filter(l => l.trim().length > 0 && (isAsking || !isChrome(l)))
+        // A prompt keeps one blank line per gap: that gap is what separates its choices from the help text under them.
+        .filter((l, i, all) => (isAsking ? l.trim().length > 0 || (all[i - 1] ?? '').trim().length > 0 : l.trim().length > 0 && !isChrome(l)))
         .slice(-TAIL_LINES)
       await update($, tailsA, tails => ({ ...(tails ?? {}), [address]: lines.join('\n') }))
     }
