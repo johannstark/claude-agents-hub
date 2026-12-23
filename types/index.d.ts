@@ -27,6 +27,10 @@ export type Agent = {
   createdMs: number
   finishedMs: number | null
   exitCode: number | null
+  /** The signal that ended it, when one did. */
+  signal: number | null
+  /** Why the terminal finished: `killed` when somebody ended it through Herdr, `exited` when it ended by itself. */
+  exitReason: string | null
   labels: Record<string, string>
   parent: string | null
 }

@@ -682,3 +682,70 @@ test('7. no wake after Auto-wake is switched Off', async ($, on) => {
 
   stream.close()
 })
+
+/** Spawns one agent as this session's, then ends it with `exit` (after `doneFirst`, with one finished turn). */
+async function runToExit(
+  $: Parameters<Parameters<typeof test>[1]>[0],
+  on: On,
+  opts: { exit: Record<string, unknown>; argv?: string[]; doneFirst?: boolean; command?: string; isBusy?: boolean },
+) {
+  const clock = mock.clock(on, { now: 1_000_000 })
+  const stream = createEventStream([snapLine(1, [])])
+  const host = stubWakeHost(on, {
+    stream,
+    toolResultStdout: JSON.stringify({ address: 't44', name: 'later-line', state: 'live', turn: 0 }),
+  })
+  await $.session.start({ cwd: '/tmp/work', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  const argv = opts.argv ?? ['agy']
+  stream.push(eventLine(2, 't44', 'created', makeTerminal({ address: 't44', name: 'later-line', argv })))
+  await $.tool.call({ tool: 'Bash', command: 'hc run --bg --name later-line agy "x"' })
+  await clock.settle()
+  if (opts.doneFirst) {
+    stream.push(eventLine(3, 't44', 'status', { status: { app: 'agy', state: 'done' }, status_ms: 1_001_000, turn: 0 }))
+    await clock.settle()
+    await clock.advance(30_000)
+    await clock.settle()
+  }
+  if (opts.command) await $.tool.call({ tool: 'Bash', command: opts.command })
+  stream.push(eventLine(4, 't44', 'finished', { finished_ms: 1_040_000, exit_code: null, signal: null, reason: 'exited', ...opts.exit }))
+  await clock.settle()
+  await clock.advance(60_000)
+  await clock.settle()
+  stream.close()
+  return host
+}
+
+test('8. agent fails at launch (exit 2) while idle -> wakes once, and the note is in the mod\'s own words', async ($, on) => {
+  const host = await runToExit($, on, { exit: { exit_code: 2 } })
+  expect(host.wakes).toEqual([
+    'Sub-agent "later-line" exited with code 2 before finishing its first turn. Read its output to see why and continue.',
+  ])
+  expect(host.notes.length).toBe(1)
+  expect(host.notes[0]).toContain('exited with code 2 before finishing its first turn.')
+  expect(host.notes[0]).not.toContain('written by the agent')
+})
+
+test('9. agent finishes a turn, then crashes -> wakes for both', async ($, on) => {
+  const host = await runToExit($, on, { exit: { signal: 11 }, doneFirst: true })
+  expect(host.wakes.length).toBe(2)
+  expect(host.wakes[1]).toContain('"later-line" was stopped by signal 11.')
+})
+
+test('10. agent ended on purpose, by this session or anyone through Herdr -> no wake', async ($, on) => {
+  const host = await runToExit($, on, { exit: { signal: 1, reason: 'killed' } })
+  expect(host.wakes).toEqual([])
+  expect(host.notes[0]).toContain('was ended.')
+})
+
+test('11. this session runs hc kill -> no wake and no note, even on a bad exit code', async ($, on) => {
+  const host = await runToExit($, on, { exit: { exit_code: 2 }, command: 'hc kill later-line' })
+  expect(host.wakes).toEqual([])
+  expect(host.notes).toEqual([])
+})
+
+test('12. a clean exit is no failure: a finished agent, or a plain command that has no turns', async ($, on) => {
+  const host = await runToExit($, on, { exit: { exit_code: 0 }, argv: ['cargo', 'build'] })
+  expect(host.wakes).toEqual([])
+  expect(host.notes[0]).toContain(') exited.')
+})

@@ -51,6 +51,10 @@ export type Agent = {
   createdMs: number
   finishedMs: number | null
   exitCode: number | null
+  /** The signal that ended it, when one did. */
+  signal: number | null
+  /** Why the terminal finished: `killed` when somebody ended it through Herdr, `exited` when it ended by itself. */
+  exitReason: string | null
   labels: Record<string, string>
   parent: string | null
 }
@@ -70,8 +74,10 @@ export type Transition = {
   name: string
   kind: AgentKind
   to: 'needs-you' | 'error' | 'done' | 'finished'
-  /** One line, already trimmed to <= 160 chars; untrusted text from the agent. */
+  /** One line, <= 160 chars. Untrusted text from the agent, except for `finished`: the mod's own words for the exit. */
   msg: string
+  /** It ended by itself and went wrong: see isFailedExit. */
+  isFailed: boolean
 }
 
 /** Per-group counts for the header, band and widget. */

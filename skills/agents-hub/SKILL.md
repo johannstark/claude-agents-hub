@@ -32,18 +32,35 @@ Spawn Herdr agents with `hc run --bg --name <short-name> ...` **directly from a 
 # Write the brief to a file first, then spawn interactively with --bg
 hc run --bg --name auth-fix --cwd /path/to/repo claude \
   "Read /tmp/brief-auth-fix.md and follow it. Write full findings to /tmp/report-auth-fix.md."
+
+# Gemini/Antigravity: the prompt needs -i. As a plain argument, agy exits at once with code 2.
+hc run --bg --name api-review --cwd /path/to/repo agy --model <model> \
+  -i "Read /tmp/brief-api-review.md and follow it. Write full findings to /tmp/report-api-review.md."
 ```
 
 - **Short, distinct `--name`**: card titles come from `--name` (e.g., `auth-fix`, `api-review`).
 - **One agent per independent piece of work**: assign clear, non-overlapping scope. If they edit the same repo, use one worktree each (see section 1).
 - **Brief via file, report via file**: keep the launch prompt short and have the agent write detailed results to a report file.
-- **Always run interactively with `--bg`**: never use one-shot print flags (`claude -p`, `pi -p`). For Codex, pass `codex --no-daemon`.
-- If startup looks stuck, check `hc get <name> --json` (`first_message.sent`) and `hc read <name>` before re-sending.
+- **Always run interactively with `--bg`**: never use one-shot print flags (`claude -p`, `agy -p`, `pi -p`). For Codex, pass `codex --no-daemon`.
+- **Confirm each launch once, before you say an agent is working**: `"state":"live"` from `hc run` only means the process started. A few seconds after launching, check all of them in one call:
+  ```bash
+  sleep 5; for n in auth-fix api-review; do echo "== $n"; hc get "$n" --json; hc read "$n" | tail -15; done
+  ```
+  - `state` is `live` and the screen shows it working on the prompt: started.
+  - `state` is `finished`: the launch failed. See "If an agent exits" below.
+  - Blocked on a trust, permission or sign-in prompt: tell the user (section 4).
+  - Live but the prompt never arrived (`first_message.sent` is `false`, or an empty input box): read the screen again before re-sending with `hc send`.
+
+### If an agent exits
+
+- Read the error with `hc read <name>`, remove the dead terminal with `end_agent` (or `hc rm <name>`), fix the cause and relaunch **once**.
+- If it fails again, or the cause isn't yours to fix (sign-in, quota, missing CLI), stop and tell the user what the error says.
+- If you already told the user it was working, correct that.
 
 ## 3. Wait Without Polling
 
-- **Don't poll** (`sleep`, repeated `hc read`, or `hc ls` loops). End your turn while waiting for agents.
-- Rely on the mod's `[agents-hub]` notes and **auto-wake** (on by default), which wakes you when an agent finishes its turn or hits an error while you are idle.
+- **Don't poll** (`sleep`, repeated `hc read`, or `hc ls` loops) after the one launch check. End your turn while waiting for agents.
+- Rely on the mod's `[agents-hub]` notes and **auto-wake** (on by default), which wakes you when an agent finishes its turn, hits an error, or exits on its own with a failure while you are idle. Agents ended on purpose don't wake you.
 - If the mod's hooks aren't active, wait with `hc wait <name>` (or `hc wait --children any` inside Herdr).
 - Read results once notified:
   ```bash
@@ -61,7 +78,7 @@ hc run --bg --name auth-fix --cwd /path/to/repo claude \
 
 Finish agents once you have verified and accepted their work:
 
-- **Preferred**: call `end_agent` (`mcp__agents-hub__end_agent`) with `name` (one agent) or `names` (several, in one call) set to agent names or addresses. Each is judged independently and the result lists what was ended and what was refused. It ends idle, done, or exited agents belonging to this session and refuses working, blocked, or foreign agents.
+- **Preferred**: call `end_agent` (`mcp__agents-hub__end_agent`) with `name` (one agent) or `names` (several, in one call) set to agent names or addresses. Each is judged independently and the result lists what was ended and what was refused. It ends idle, done, or exited (also crashed) agents belonging to this session and refuses working, blocked, or foreign agents.
 - If an agent used its own worktree, remove it after accepting the work: `git worktree remove ../<repo>-<name>` (and delete the branch if merged).
 - **Manual fallback**: `hc kill <name> && hc rm <name>` (only after confirming the agent is idle/done/exited).
 - **Never** end, kill, or remove another session's agents or the user's own terminals.

@@ -148,6 +148,8 @@ function mergeUnknownData(existing: Agent, data: PlainRecord): Agent {
     exitCode = data.exitCode === null ? null : (finiteNumber(data.exitCode) ?? existing.exitCode)
   }
 
+  const { signal, exitReason } = exitInfo(data, existing)
+
   const nextLabels = 'labels' in data ? copyLabels(data.labels) : null
   const labels = nextLabels ?? existing.labels
 
@@ -172,8 +174,18 @@ function mergeUnknownData(existing: Agent, data: PlainRecord): Agent {
     createdMs,
     finishedMs,
     exitCode,
+    signal,
+    exitReason,
     labels,
     parent,
+  }
+}
+
+/** The signal and reason of an exit, kept from before when the event does not carry them. */
+function exitInfo(data: Record<string, unknown>, existing: Agent): Pick<Agent, 'signal' | 'exitReason'> {
+  return {
+    signal: 'signal' in data ? finiteNumber(data.signal) : existing.signal,
+    exitReason: 'reason' in data ? nonEmptyString(data.reason) : existing.exitReason,
   }
 }
 
@@ -208,6 +220,8 @@ export function toAgent(raw: unknown): Agent | null {
   const createdMs = finiteNumber(raw.created_ms) ?? finiteNumber(raw.createdMs) ?? 0
   const finishedMs = finiteNumber(raw.finished_ms) ?? finiteNumber(raw.finishedMs)
   const exitCode = finiteNumber(raw.exit_code) ?? finiteNumber(raw.exitCode)
+  const signal = finiteNumber(raw.signal)
+  const exitReason = nonEmptyString(raw.reason)
   const labels = copyLabels(raw.labels) ?? {}
   const name = nonEmptyString(raw.name)
   const parent = nonEmptyString(raw.parent)
@@ -228,6 +242,8 @@ export function toAgent(raw: unknown): Agent | null {
     createdMs,
     finishedMs,
     exitCode,
+    signal,
+    exitReason,
     labels,
     parent,
   }
@@ -382,6 +398,7 @@ export function applyLine(fleet: Fleet, line: string): Fleet {
       ...existing,
       state: 'finished',
       exitCode,
+      ...exitInfo(data, existing),
       finishedMs,
     }
   } else {
@@ -426,10 +443,36 @@ export function isAgent(a: Agent): boolean {
   return false
 }
 
-/** needs-you: status.state blocked or error (or exitCode != 0 when finished? no: finished is 'finished').
- *  working: status.state working. ready: done or idle. finished: terminal state finished. No status yet: working. */
+/** A coding agent that ended without completing a turn. Plain commands (a build) have no turns, so never. */
+function isBeforeFirstTurn(a: Agent): boolean {
+  const st = a.status?.state
+  return isAgent(a) && a.turn === 0 && st !== 'done' && st !== 'idle'
+}
+
+/** True when the terminal ended by itself and went wrong: a non-zero code, a signal, or an agent that quit before
+ *  finishing a turn. Ending it through Herdr (`hc kill`) is a choice, not a failure; Claude hears about its own
+ *  subagents from the Agent tool. */
+export function isFailedExit(a: Agent): boolean {
+  if (a.state !== 'finished' || a.exitReason === 'killed' || a.exitReason === 'subagent') return false
+  return (a.exitCode !== null && a.exitCode !== 0) || a.signal !== null || isBeforeFirstTurn(a)
+}
+
+/** The exit in the mod's own words, to follow the agent's name: `exited with code 2 before finishing its first turn`. */
+export function describeExit(a: Agent): string {
+  if (a.exitReason === 'killed') return 'was ended'
+  const how =
+    a.signal !== null
+      ? `was stopped by signal ${a.signal}`
+      : a.exitCode !== null && a.exitCode !== 0
+        ? `exited with code ${a.exitCode}`
+        : 'exited'
+  return isBeforeFirstTurn(a) ? `${how} before finishing its first turn` : how
+}
+
+/** needs-you: status.state blocked or error, or a failed exit. finished: any other finished terminal.
+ *  working: status.state working. ready: done or idle. No status yet: working. */
 export function groupOf(a: Agent): Group {
-  if (a.state === 'finished') return 'finished'
+  if (a.state === 'finished') return isFailedExit(a) ? 'needs-you' : 'finished'
   const st = a.status?.state
   if (!st) return 'working'
   if (st === 'blocked' || st === 'error') return 'needs-you'
@@ -438,9 +481,9 @@ export function groupOf(a: Agent): Group {
 }
 
 /** Map to the pet: blocked -> needs-you, error -> error, working -> working, done -> done unless `seen` then idle,
- *  idle -> idle, terminal finished -> finished. */
+ *  idle -> idle, terminal finished -> finished, or error when the exit failed. */
 export function petStateOf(a: Agent, seen: boolean): PetState {
-  if (a.state === 'finished') return 'finished'
+  if (a.state === 'finished') return isFailedExit(a) ? 'error' : 'finished'
   const st = a.status?.state
   if (st === 'blocked') return 'needs-you'
   if (st === 'error') return 'error'
@@ -970,19 +1013,14 @@ function sanitizeMessage(raw: string): string {
 
 /** Compare an agent before/after an update. Returns a Transition when it ENTERS needs-you (blocked), error,
  *  done (status.state done), or finished (terminal finished); else null. Same state twice -> null.
- *  msg = status.msg (or `exit <code>` for finished), single line, trimmed, <= 160 chars. */
+ *  msg = status.msg (or describeExit for finished), single line, trimmed, <= 160 chars. */
 export function transitionOf(prev: Agent | undefined, next: Agent): Transition | null {
   const nextTarget = transitionTargetOf(next)
   if (!nextTarget) return null
   const prevTarget = transitionTargetOf(prev)
   if (prevTarget === nextTarget) return null
 
-  const rawMsg =
-    nextTarget === 'finished'
-      ? next.exitCode !== null
-        ? `exit ${next.exitCode}`
-        : (next.status?.msg ?? '')
-      : (next.status?.msg ?? '')
+  const rawMsg = nextTarget === 'finished' ? describeExit(next) : (next.status?.msg ?? '')
 
   return {
     address: next.address,
@@ -990,5 +1028,6 @@ export function transitionOf(prev: Agent | undefined, next: Agent): Transition |
     kind: next.kind,
     to: nextTarget,
     msg: sanitizeMessage(rawMsg),
+    isFailed: isFailedExit(next),
   }
 }

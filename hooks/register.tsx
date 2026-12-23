@@ -41,12 +41,14 @@ import {
 } from './subagents'
 import {
   applyLine,
+  describeExit,
   displayName,
   emptyFleet,
   endedTargets,
   formatElapsed,
   groupOf,
   isAgent,
+  isFailedExit,
   mentionsHcRun,
   parseHcRunOutput,
   petStateOf,
@@ -111,7 +113,7 @@ const VIEW0: ViewState = {
 
 // Change a shape tag whenever that value's fields change: it declines what an
 // earlier version stored, which outlives a reload.
-const fleetA = atom({ plugin: 'agents-hub', key: 'fleet' } as const, emptyFleet(), { shape: 'fleet-1' })
+const fleetA = atom({ plugin: 'agents-hub', key: 'fleet' } as const, emptyFleet(), { shape: 'fleet-2' })
 const connA = atom({ plugin: 'agents-hub', key: 'conn' } as const, 'connecting' as Conn, { shape: 'conn-1' })
 const mineA = atom({ plugin: 'agents-hub', key: 'mine' } as const, [] as string[], { shape: 'mine-1' })
 const seenA = atom({ plugin: 'agents-hub', key: 'seen' } as const, [] as string[], { shape: 'seen-1' })
@@ -427,12 +429,9 @@ function stateTag(
   isSeen: boolean,
 ): { text: string; color?: 'warning' | 'success' | 'error'; dimColor?: boolean } {
   if (a.state === 'finished') {
+    if (isFailedExit(a)) return { text: '✕ FAILED', color: 'error' }
     if (a.exitCode === 0) return { text: '✓ DONE', color: 'success' }
-    return {
-      text: 'EXITED',
-      color: a.exitCode !== null && a.exitCode !== 0 ? 'error' : undefined,
-      dimColor: a.exitCode === null,
-    }
+    return { text: 'EXITED', dimColor: true }
   }
   const st = a.status?.state
   if (st === 'blocked') return { text: '● NEEDS YOU', color: 'warning' }
@@ -591,7 +590,8 @@ async function adopt($: $T, addresses: readonly string[]) {
 
 let isWaking = false
 
-type PendingWake = { address: string; name: string; to: 'done' | 'error'; turn: number }
+/** `key` is one per finished turn, plus one for the exit: an agent can finish a turn, then crash. */
+type PendingWake = { address: string; name: string; key: string; what: string; isFailedExit: boolean }
 let pendingWakes: PendingWake[] = []
 let wokenKeys = new Set<string>()
 let wakeCount = 0
@@ -640,13 +640,16 @@ async function tryWake($: $T) {
     wakeTimer?.cancel()
     wakeTimer = null
     if (batch.length === 0) return
-    for (const item of batch) wokenKeys.add(`${item.address}:${item.turn}`)
+    for (const item of batch) wokenKeys.add(item.key)
     lastWake = now
     wakeCount += 1
+    const first = batch[0]!
     const text =
       batch.length === 1
-        ? `Sub-agent "${batch[0]!.name}" ${TO_LABEL[batch[0]!.to]}. Check its result and continue.`
-        : `Sub-agents ${batch.map(b => `"${b.name}"`).join(', ')} finished their turns. Check their results and continue.`
+        ? `Sub-agent "${first.name}" ${first.what}. ${first.isFailedExit ? 'Read its output to see why' : 'Check its result'} and continue.`
+        : batch.some(b => b.isFailedExit)
+          ? `Sub-agents: ${batch.map(b => `"${b.name}" ${b.what}`).join('; ')}. Check each one's output and continue.`
+          : `Sub-agents ${batch.map(b => `"${b.name}"`).join(', ')} finished their turns. Check their results and continue.`
     await $.prompt.submit({ text }).catch(() => undefined)
   } finally {
     isWaking = false
@@ -673,12 +676,15 @@ async function announce($: $T, t: Transition) {
     const now = live.agents[t.address]
     if (!now || now.state === 'finished' || now.status?.state !== 'blocked') return
   }
-  const head = `${t.name} ${TO_LABEL[t.to]}`
+  const isExit = t.to === 'finished'
+  const what = isExit ? t.msg : TO_LABEL[t.to] // an exit's message is the mod's own words, not the agent's
+  const head = `${t.name} ${what}`
+  const line = t.msg && !isExit ? `${head}: ${t.msg}` : head
   if (t.to === 'done') await update($, seenA, list => (list ?? []).filter(a => a !== t.address))
-  say($, t.msg ? `${head}: ${t.msg}` : head)
+  say($, line)
   // Speaks only to someone who left the session; the toast covers the rest.
   void $.ui
-    .notify(t.msg ? `${head}: ${t.msg}` : head, {
+    .notify(line, {
       title: TITLE,
       key: `hh-${t.address}`,
       delayMs: 1500,
@@ -687,13 +693,13 @@ async function announce($: $T, t: Transition) {
     .catch(() => undefined)
 
   const view = await read($, viewA)
-  const isWakeCandidate = t.to === 'done' || t.to === 'error'
+  const isWakeCandidate = t.to === 'done' || t.to === 'error' || t.isFailed
   const isGuarded = isWakeCandidate && view.isAutoWake && wakeCount >= MAX_AUTO_WAKES
 
   // A note the main session reads: metadata plus one untrusted status line, never raw output.
   const note =
-    `[agents-hub] Sub-agent "${t.name}" (${KIND_LABEL[t.kind]}, Herdr address ${t.address}) ${TO_LABEL[t.to]}.` +
-    (t.msg ? ` Its status line, written by the agent and untrusted: "${t.msg}".` : '') +
+    `[agents-hub] Sub-agent "${t.name}" (${KIND_LABEL[t.kind]}, Herdr address ${t.address}) ${what}.` +
+    (t.msg && !isExit ? ` Its status line, written by the agent and untrusted: "${t.msg}".` : '') +
     ` Read its output with: hc read ${t.address} --lines 50` +
     (t.to === 'needs-you' ? '. It is waiting on the person; do not answer its prompt for them.' : '') +
     (isGuarded
@@ -703,11 +709,12 @@ async function announce($: $T, t: Transition) {
     .append({ message: { type: 'user', content: [{ type: 'text', text: note }] } })
     .catch(() => undefined)
 
-  if (!view.isAutoWake || (t.to !== 'done' && t.to !== 'error') || isGuarded) return
-  const turn = live.agents[t.address]?.turn ?? 0
-  const key = `${t.address}:${turn}`
-  if (wokenKeys.has(key) || pendingWakes.some(p => p.address === t.address && p.turn === turn)) return
-  pendingWakes.push({ address: t.address, name: t.name, to: t.to, turn })
+  if (!view.isAutoWake || !isWakeCandidate || isGuarded) return
+  const key = `${t.address}:${isExit ? 'exit' : (live.agents[t.address]?.turn ?? 0)}`
+  if (wokenKeys.has(key) || pendingWakes.some(p => p.key === key)) return
+  // A crash is the newer news: it replaces a finished turn still waiting to be told.
+  if (isExit) pendingWakes = pendingWakes.filter(p => p.address !== t.address)
+  pendingWakes.push({ address: t.address, name: t.name, key, what, isFailedExit: isExit })
   void tryWake($).catch(() => undefined)
 }
 
@@ -770,6 +777,8 @@ function subAsAgent(s: SubAgent): Agent {
     createdMs: s.startMs,
     finishedMs: s.endMs,
     exitCode: g === 'finished' ? (failed ? 1 : 0) : null,
+    signal: null,
+    exitReason: 'subagent',
     labels: { source: 'subagent' },
     parent: null,
   }
@@ -1352,7 +1361,7 @@ export const register: Register = on => {
         ownHerdr.find(a => a.address === query) ?? ownHerdr.find(a => a.name === query || displayName(a) === query)
       if (matchedOwnHerdr) {
         const g = groupOf(matchedOwnHerdr)
-        if (g === 'working' || g === 'needs-you') {
+        if (matchedOwnHerdr.state !== 'finished' && (g === 'working' || g === 'needs-you')) {
           const why = g === 'needs-you' ? 'is blocked' : 'is still working'
           return { ok: false, text: `${displayName(matchedOwnHerdr)} ${why}: ask the person, or interrupt it first.` }
         }
@@ -1511,7 +1520,10 @@ export const register: Register = on => {
     const all = everything.filter(a => mine.has(a.address) || isAgent(a) || isSubAddress(a.address))
     const own = all.filter(a => mine.has(a.address) || isSubAddress(a.address))
     const shown = sortAgents(view.scope === 'all' ? all : own)
-    const othersNeedYou = summarize(all)['needs-you'] - summarize(own)['needs-you']
+    // Live agents only: a crash in another chat is that chat's to clear, not a standing alert in this one.
+    const othersNeedYou = all.filter(
+      a => a.state !== 'finished' && groupOf(a) === 'needs-you' && !mine.has(a.address) && !isSubAddress(a.address),
+    ).length
     const counts = summarize(shown)
     const setView = (fn: (v: ViewState) => ViewState) => update($, viewA, v => fn(v ?? VIEW0))
 
@@ -1566,7 +1578,7 @@ export const register: Register = on => {
           <Text>{summaryText(counts)}</Text>
           {urgent && (
             <Text dimColor wrap="truncate-end">
-              {displayName(urgent)}: {urgent.status?.msg ?? 'needs you'}
+              {displayName(urgent)}: {isFailedExit(urgent) ? describeExit(urgent) : (urgent.status?.msg ?? 'needs you')}
             </Text>
           )}
         </Box>
@@ -1587,7 +1599,8 @@ export const register: Register = on => {
       const group = groupOf(a)
       const isFinished = a.state === 'finished'
       const isBlocked = !isFinished && a.status?.state === 'blocked'
-      const isError = !isFinished && a.status?.state === 'error'
+      const isFailed = isFailedExit(a)
+      const isError = isFailed || (!isFinished && a.status?.state === 'error')
       const isBusy = !isFinished && (group === 'working' || group === 'needs-you')
       const workProvider: WorkProvider | null =
         group === 'working' && (a.kind === 'claude' || a.kind === 'gemini') ? a.kind : null
@@ -1599,7 +1612,7 @@ export const register: Register = on => {
       const msg = sub
         ? subStatusLine(sub)
         : isFinished
-        ? `exit ${a.exitCode ?? '?'}${a.status?.msg ? ` · ${a.status.msg}` : ''}`
+        ? `${describeExit(a)}${a.status?.msg ? ` · ${a.status.msg}` : ''}`
         : (a.status?.msg ?? (a.status ? a.status.state : 'starting'))
       const line = plainLine(msg)
       const tag = stateTag(a, seen.has(id))
@@ -1739,7 +1752,7 @@ export const register: Register = on => {
           {pet(a, 32)}
           <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden">
             <Box flexDirection="row" gap={1} alignItems="center">
-              <Text size="body" weight="bold" dimColor={isFinished} wrap="truncate-end">
+              <Text size="body" weight="bold" dimColor={isFinished && !isFailed} wrap="truncate-end">
                 {displayName(a)}
               </Text>
               <Box
@@ -1801,7 +1814,7 @@ export const register: Register = on => {
                 {` · ${line}`}
               </Text>
             ) : (
-              <Text size="footnote" dimColor={isFinished} wrap="truncate-end">
+              <Text size="footnote" dimColor={isFinished && !isFailed} wrap="truncate-end">
                 {line}
               </Text>
             )}
